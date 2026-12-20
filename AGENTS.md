@@ -30,9 +30,9 @@ python bootstrap.py
 
 它会：
 - 起网关（默认 `http://127.0.0.1:8090`）
-- 按依赖顺序装配全部 6 个 MOD
+- 按依赖顺序装配全部 7 个 MOD
 - 没配后端时**自动起两个 mock 后端**（8080/8082）做零配置演示
-- 把 18 个能力注册成 AI 可调用工具
+- 把 25 个能力注册成 AI 可调用工具
 
 看到 `网关：http://127.0.0.1:8090` 和横幅就成功了。
 
@@ -55,7 +55,7 @@ curl -X POST http://127.0.0.1:8090/invoke \
 
 `/capabilities` 返回的是给机器看的完整说明书——**先读它，再决定调什么**。
 
-## 18 个可调用工具（按 MOD）
+## 25 个可调用工具（按 MOD）
 
 | 工具名 | 作用 | 需要的参数 |
 |---|---|---|
@@ -77,6 +77,21 @@ curl -X POST http://127.0.0.1:8090/invoke \
 | `autonomous_mind.run_once` | 强制跑一轮 THINK→SPEAK | 无 |
 | `panel.status` | 桌面控制端点状态 | 无 |
 | `panel.launch_component` | 分离式启动一个长驻组件 | `script` |
+| `cpu.inspect` | 探测 CPU / 内存 / 指令集（无显卡设备） | 无 |
+| `cpu.plan` | 生成纯 CPU 启动方案（模型 + `-ngl 0` 命令 + CORE_BACKENDS） | `priority?`, `model?`, `ctx?`, `threads?` |
+| `cpu.fallback` | 35B/70B/MoE 在纯 CPU 上的降级建议 | `model` |
+| `cpu.estimate` | 速度估算（明确非实测） | `model?`, `tokens?` |
+| `cpu.backends` | 只取 CORE_BACKENDS 配置串 | `port?` |
+| `cpu.guide` | AI 助手操作步骤与铁律 | 无 |
+| `cpu.status` | CPU MOD 状态与工具清单 | 无 |
+
+## 用户没有显卡 / 只有集显（纯 CPU 模式）
+
+先调 `cpu.inspect` 看硬件，再调 `cpu.plan` 拿方案；把返回的 `core_backends` 设为环境变量，按 `command` 起 llama-server，最后跑 `python bootstrap.py`。
+
+- 用户要 35B/70B/MoE：**先调 `cpu.fallback`** 给降级建议，别硬上——纯 CPU 上专家 offload 慢到不可用。
+- 速度只说估算区间（`cpu.estimate`），不承诺精确数字。
+- 铁律：**纯 CPU 必须 `-ngl 0`**；线程数用物理核；上下文别砍到 512 以下。详见 `mods/cpu-only/README.md`。
 
 ## 单卡 / 多卡（重要，别用错卖点）
 
@@ -134,6 +149,7 @@ mods/
   persistent-working/   ← 一句话拆模块 + 逐模块深耕（持续工作）
   autonomous-mind/      ← 自主意识流（后台浅层思考 + 念头）
   desktop-panel/        ← 桌面控制端点框架
+  cpu-only/             ← 纯 CPU 模式：探测 + 启动方案 + 降级建议
 examples/               ← 每个能力都有 demo，可直接跑
 docs/MOD-接口契约.md    ← MOD 作者看的接口契约
 ```

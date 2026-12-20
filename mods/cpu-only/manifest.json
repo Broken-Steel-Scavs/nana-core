@@ -1,0 +1,13 @@
+{
+  "name": "cpu-only",
+  "version": "0.1.0",
+  "description": "CPU-only MOD: no GPU needed. Hardware probe, pure-CPU launch plans, model fallback and AI-callable tools for beginners on low-end machines.",
+  "hooks": [],
+  "requires": [],
+  "entry": "mod.py",
+  "config": {
+    "CORE_BACKENDS": "point to a local llama-server started with -ngl 0 (see cpu.plan)",
+    "CORE_CTX": "context length from cpu.plan",
+    "priority": "tool argument: auto / speed / quality / long"
+  }
+}

@@ -6,7 +6,7 @@ r"""nana-core 一键装配器 —— 给新手和 AI 助手的零配置入口。
 
 它做四件事：
   1. 起骨架网关（/v1/chat/completions + /capabilities + /tools + /invoke）。
-  2. 按依赖顺序装配 MOD（memory → persona → world/tools/cloud → 意识流/持续工作 → 面板）。
+  2. 按依赖顺序装配 MOD（memory → persona → world/tools/cloud → 意识流/持续工作 → 面板 → CPU-only）。
   3. 把每个 MOD 的 ai_tools() 注册到骨架，AI 可直接 GET /tools 拿到 function calling 数组。
   4. 暴露 /capabilities，AI 一读就知道这是什么、有哪些能力、怎么调。
 
@@ -38,7 +38,7 @@ sys.path.insert(0, ROOT)
 # 装配顺序 = 依赖顺序（被依赖的先装）。名字用目录名。
 ORDER = [
     "memory", "persona", "world-tools-cloud",
-    "persistent-working", "autonomous-mind", "desktop-panel",
+    "persistent-working", "autonomous-mind", "desktop-panel", "cpu-only",
 ]
 # 目录名 -> (构造类, 特殊构造参数生成器)
 CLASS = {
@@ -48,6 +48,7 @@ CLASS = {
     "persistent-working": "PersistentThinkingMod",
     "autonomous-mind": "AutonomousMindMod",
     "desktop-panel": "DesktopPanelMod",
+    "cpu-only": "CpuOnlyMod",
 }
 
 

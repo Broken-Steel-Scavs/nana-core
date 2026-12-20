@@ -7,7 +7,8 @@ description: >
   pluggable MODs, single/dual GPU dispatch with a first-token gate, or want an
   AI assistant to discover and call capabilities automatically. Triggers:
   "帮我跑本地AI", "差设备本地大模型", "nana-core", "一键起网关", "单卡双卡并发",
-  "让AI自己发现工具", "set up local AI", "run the gateway", "list capabilities".
+  "让AI自己发现工具", "没显卡跑本地AI", "纯 CPU 模式", "cpu-only",
+  "set up local AI", "run the gateway", "list capabilities".
   This skill drives everything through GET /capabilities, GET /tools and
   POST /invoke — no need to read Python source.
 ---
@@ -23,6 +24,7 @@ description: >
 2. **用某个能力**（记忆/情绪/持续工作/意识流/桌面）：走「调用」流程。
 3. **看现状/排障**：走「诊断」流程。
 4. **加 MOD / 改骨架**：读 `docs/MOD-接口契约.md`，遵守铁律。
+5. **用户没显卡 / 只有集显 / 显存不够**：走「纯 CPU 模式」流程。
 
 ## 启动
 
@@ -62,6 +64,22 @@ curl -s -X POST http://127.0.0.1:8090/invoke \
 - 持续工作：`persistent_work.start`（一句话目标→自动拆模块深耕）、`persistent_work.status`、`persistent_work.stop`
 - 意识流：`autonomous_mind.status`、`autonomous_mind.pull_thoughts`、`autonomous_mind.run_once`
 - 桌面：`panel.status`、`panel.launch_component`
+- **纯 CPU（无显卡）**：`cpu.inspect`（读硬件）→ `cpu.plan`（出方案）→ `cpu.fallback`（大模型降级）→ `cpu.estimate`（速度估算）→ `cpu.backends`（配置串）→ `cpu.guide`（操作步骤）
+
+## 纯 CPU 模式（用户没显卡 / 只有集显）
+
+```bash
+curl -s -X POST http://127.0.0.1:8090/invoke -H "Content-Type: application/json" \
+  -d '{"tool":"cpu.inspect","arguments":{}}'
+curl -s -X POST http://127.0.0.1:8090/invoke -H "Content-Type: application/json" \
+  -d '{"tool":"cpu.plan","arguments":{"priority":"auto"}}'
+```
+
+- `priority`：`auto` 按内存选档 / `speed` 极快 1.7B / `quality` 更聪明 9B / `long` 16K 上下文。
+- 按返回的 `command` 起 llama-server，把 `core_backends` 设为环境变量，再 `python bootstrap.py`。
+- 用户要 35B/70B/MoE：先 `cpu.fallback` 给降级建议，别硬上（纯 CPU 上专家 offload 慢到不可用）。
+- 速度只说 `cpu.estimate` 的估算区间，**不承诺精确数字**。
+- 铁律：纯 CPU 必须 `-ngl 0`；线程数用物理核；上下文别砍到 512 以下。详见 `mods/cpu-only/README.md`。
 
 ## 诊断
 
@@ -91,5 +109,7 @@ curl -s http://127.0.0.1:8090/health
 2. 仓库零隐私：不含真实 token/cookie/key/记忆数据。
 3. 动态内容注入 user 尾部，不污染 system 前缀缓存。
 4. 持续工作 READY 只切模块，停止权在 `stop()`/预算/轮次上限。
-5. 卖点是**抄底配置混跑 A3B 双并发**，不是"8G 驯服 35B"。
+5. 卖点是**消费级显卡混跑 A3B 双并发**，不是"8G 驯服 35B"。
 6. 先读 `/capabilities`，不要臆测工具名和参数。
+7. 纯 CPU 必须 `-ngl 0`，线程数用物理核，不套显卡档的 MoE/MTP 参数。
+8. 纯 CPU 速度是估算，说区间不说精确数字；硬件读不到就标未知，不猜。
