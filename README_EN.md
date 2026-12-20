@@ -1,0 +1,146 @@
+# nana-core · Local LLM Gateway Skeleton
+
+> [中文文档](README.md) · English
+
+> **Bargain-bin hardware, real concurrency.** Two second-hand 8GB consumer GPUs + 32GB RAM, running Qwen4-35B-A3B (35B total / 3B active) with two concurrent sessions. No big VRAM, no NCCL, no high-speed interconnect — just scheduling that squeezes every bit of bandwidth out of cheap hardware.
+
+<video src="assets/pelican_bicycle.mp4" controls width="600"></video>
+
+An OpenAI-compatible inference gateway skeleton. **Single-GPU / multi-GPU alike** — its core is session-affinity dispatch plus a first-token gate. Persona, memory, emotion and persistent thinking attach as MODs; the skeleton itself contains no persona data.
+
+---
+
+## The Pitch: Bargain Hardware, Concurrent Inference
+
+Almost every multi-instance serving stack out there assumes **good hardware** — large VRAM, NVLink/NCCL, P2P. None of it runs on a pair of old consumer cards. This project answers a different question: **can cheap hardware deliver usable concurrency? Yes.**
+
+### Tested hardware (all second-hand / bargain-bin)
+
+| Part | Model | VRAM / Capacity | Backend |
+|---|---|---|---|
+| Primary | NVIDIA RTX 2080 Super | 8GB | CUDA (b13368) |
+| Secondary | AMD RX 590 | 8GB | Vulkan (b13368) |
+| RAM | System memory | 32GB | expert offload / mmap |
+| Model | Qwen4-35B-A3B | 35B total / 3B active | MoE + MTP draft=2 |
+
+One process per card, two backends, one unified gateway entry point. Real-world scenario (two sessions):
+
+- **~60 tok/s average** (steady-state decode with hot cache; MTP draft=2 + full expert-cache hits)
+- Two sessions land on separate cards, truly parallel, zero OOM, zero timeouts
+- First token enters steady decode; the gate serializes the bandwidth-heavy phase so the two cards don't fight
+- The secondary card keeps the visual projector in VRAM (MoE cache tuned to free contiguous blocks) — vision is not sacrificed
+
+> Full war story, memory accounting and source-level evidence: `docs/双卡并发-使用说明.md` (Chinese).
+
+### Why "bargain hardware" and not "taming 35B"
+
+Only **3B parameters are active** — that's the real reason it fits on 8GB, not brute-forcing 35B through VRAM. The point isn't "we're faster", it's **"even hardware this bad can run it — and I documented exactly how."** This methodology only holds for small-VRAM + shared-bandwidth setups; on a 24GB/48GB card most of these optimizations become irrelevant.
+
+---
+
+## What It Solves
+
+You have consumer GPUs, want to run a sparsely-activated model (e.g. Qwen4-35B-A3B), and need to survive multiple concurrent sessions.
+
+- **Single GPU**: one llama-server backend; the gateway does streaming passthrough + context budgeting.
+- **Multi GPU**: one process per card, multiple backends in parallel. The gateway dispatches by session fingerprint and uses a **first-token gate** to solve the memory/PCIe bandwidth contention when multiple processes prefill at once.
+
+## Core Mechanisms
+
+### 1. Session-affinity dispatch
+- `session_fp` = hash of the first user message → session family, sticks to the original card across turns to reuse KV / expert cache.
+- `instance_fp` = hash of the full user-message sequence → distinguishes "different sessions with the same opening line", forcing them onto different cards for real parallelism.
+- Backend health probing: dead backends are excluded from dispatch, auto-fallback to live ones.
+
+### 2. First-token gate (the multi-GPU core, rare in the wild)
+- The bottleneck isn't "which backend" — it's that **multiple llama-servers prefilling simultaneously fight over the same memory/PCIe bandwidth** (especially with MoE experts offloaded to CPU).
+- Mechanism: one backend holds the bandwidth during prefill; the moment the SSE first chunk arrives (= prefill / memory-swap intensive phase over), the next is released.
+- This is **not round-robin inference** — it's real-time mutual exclusion keyed to the bandwidth-heavy phase. The first token is the release signal.
+- Unlike common TTFT scheduling (post-hoc stats that tune routing weights), this uses the signal *in the moment* to gate release — different principle entirely.
+
+### 3. Context budgeting
+- Exact token-based history trimming (via upstream `/tokenize`), always preserving system + last user message.
+- Configurable history cap avoids prefix-cache thrashing from left-boundary drift.
+
+## Layout
+
+```
+nana-core/
+├── gateway/          # skeleton: server, context budget, SSE continuation, queue
+├── dispatch/         # dispatcher: affinity, queue, first-token gate
+├── mods/             # optional MODs (interface contract; implementations separate)
+│   ├── persona/      # persona MOD: hormones + 12 drives + emotion brain + brain-marrow C
+│   └── persistent-thinking/  # persistent-thinking MOD
+├── assets/           # demo media (pelican_bicycle.mp4)
+├── examples/         # zero-dependency demo: mock_backend.py + demo.py
+├── docs/             # war stories & contracts
+├── .env.example      # config sample
+├── LICENSE           # MIT
+└── README.md
+```
+
+## MOD Interface Contract
+
+The skeleton talks to MODs through a hook bus; MODs never import each other, all dependencies are routed through the skeleton. See `docs/MOD-接口契约.md` (Chinese).
+
+## Quick Start
+
+**Zero dependencies, no GPU — one command runs the whole chain** (spins up 2 mock backends + gateway + concurrent requests, then cleans up):
+
+```bash
+python examples/demo.py
+```
+
+You'll see two requests land on different backends, with the second one's first token delayed by the gate (released only after the first finishes prefill) — the core of multi-GPU scheduling, verifiable without real cards.
+
+### Wire up real backends (llama.cpp / vLLM / any OpenAI-compatible service)
+
+1. Start your inference backend (llama.cpp, single card on 8080):
+
+```bash
+llama-server -m model.gguf --port 8080 -c 131072
+```
+
+2. Configure the gateway (env vars, or copy `.env.example` to `.env` and export):
+
+```bash
+# single card
+CORE_PORT=8090 CORE_MODEL=local \
+CORE_BACKENDS='[{"name":"b0","url":"http://127.0.0.1:8080/v1"}]' \
+CORE_CTX=131072 \
+python -m gateway.server
+```
+
+For dual GPUs just add a second backend to `CORE_BACKENDS` — the gate enables automatically:
+
+```bash
+CORE_BACKENDS='[{"name":"b0","url":"http://127.0.0.1:8080/v1"},{"name":"b1","url":"http://127.0.0.1:8082/v1"}]' \
+CORE_PREFILL_GATE=1 python -m gateway.server
+```
+
+3. Send requests like OpenAI:
+
+```bash
+curl http://127.0.0.1:8090/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"local","messages":[{"role":"user","content":"Hello"}],"stream":true}'
+```
+
+4. Inspect scheduling: `curl http://127.0.0.1:8090/health` (dispatch counts, gate, queue depth).
+
+> **Dependencies**: Python 3.8+, standard library only — no `pip install`. MODs declare their own optional dependencies.
+
+## Design Principles
+
+- Zero-persona skeleton: no built-in character, memory or emotion data.
+- Routed dependencies: MODs never import each other; everything goes through skeleton hooks.
+- Pure stdlib: the skeleton has no third-party deps and no import side effects.
+
+## Docs
+
+- `docs/双卡并发-使用说明.md` — full war story of two 8GB cards + 32GB RAM running A3B concurrently (Chinese)
+- `docs/MOD-接口契约.md` — hook bus design (Chinese)
+
+## License
+
+MIT — see `LICENSE`.

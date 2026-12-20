@@ -1,0 +1,142 @@
+# nana-core · 本地 LLM 网关骨架
+
+> [English README](README_EN.md) · 中文文档
+
+> **抄底配置，跑出并发。** 两张二手 8G 消费卡 + 32G 内存，混跑 Qwen4-35B-A3B（35B 总参数 / 3B 激活），撑住双会话并发。不靠大显存、不靠 NCCL、不靠高速互联——靠调度把垃圾硬件的每一分带宽压榨出来。
+
+<video src="assets/pelican_bicycle.mp4" controls width="600" poster=""><em>演示视频：pelican on a bicycle（10s）</em></video>
+
+一个 OpenAI 兼容的推理网关骨架。**单卡 / 多卡通吃**，核心能力是会话亲和分发 + 首 token 闸门调度。人格、记忆、情绪、常驻思考等能力以 MOD 形式挂载，骨架本身不含任何人格数据。
+
+---
+
+## 卖点：抄底配置混跑双并发
+
+市面上多实例分发方案的前提几乎都是"好硬件"——大显存、NVLink/NCCL、P2P。但手里只有两张老消费卡时，这些方案一个都跑不起来。本项目回答的是另一个问题：**穷硬件能不能跑出可用的并发？能。**
+
+### 实测硬件（全部二手 / 抄底价）
+
+| 部件 | 型号 | 显存 / 容量 | 后端 |
+|---|---|---|---|
+| 主卡 | NVIDIA RTX 2080 Super | 8G | CUDA（b13368） |
+| 副卡 | AMD RX 590 | 8G | Vulkan（b13368） |
+| 内存 | 系统内存 | 32G | 专家权重 offload / mmap |
+| 模型 | Qwen4-35B-A3B | 35B 总参 / 3B 激活 | MoE + MTP draft=2 |
+
+一卡一进程、两卡双后端，网关统一入口对外。真实场景（双会话）实测：
+
+- 平均速度 **~60 tok/s**（热缓存命中时的稳态 decode；MTP draft=2 + 专家缓存全命中）
+- 两路会话分别落到两张卡，真并行，零 OOM、零超时
+- 首 token 后进入稳态 decode，带宽密集期被闸门串行化，互不抢道
+- 副卡视觉投影保留在显存内（MoE cache 精算腾连续块），看图能力不阉割
+
+> 完整的踩坑记录、显存账、源码级证据见 `docs/双卡并发-使用说明.md`。
+
+### 为什么是"抄底配置"而不是"驯服 35B"
+
+激活参数只有 **3B**——这才是能在 8G 卡上跑起来的关键，不是靠堆显存硬扛 35B。卖点不是"我们更快"，而是**"这么烂的硬件也能跑，而且我把怎么跑的写清楚了"**。这套方法论只对小显存 + 共享带宽场景成立；换 24G/48G 卡，大半优化直接作废。
+
+---
+
+## 它解决什么问题
+
+手里只有消费级显卡，想跑稀疏激活的大模型（如 Qwen4-35B-A3B），并且要能撑住多个并发会话。
+
+- **单卡**：一个 llama-server 后端，网关做流式透传 + 上下文裁剪。
+- **多卡**：一卡一进程、多后端并行。网关按会话指纹亲和分发，用**首 token 闸门**解决多进程 prefill 抢内存/PCIe 带宽的问题。
+
+## 核心机制
+
+### 1. 会话亲和分发
+- `session_fp` = 首条 user 文本哈希 → 会话族，多轮贴回原卡，复用 KV / 专家缓存。
+- `instance_fp` = 全部 user 文本序列哈希 → 区分"同开场的不同会话"，强制分散到不同卡，实现真并行。
+- 后端探活：挂掉的后端不参与分发，自动降级到存活卡。
+
+### 2. 首 token 闸门（多卡调度核心，全网少见）
+- 瓶颈不在"选哪个后端"，而在**多个 llama-server 同时 prefill 会抢同一条内存/PCIe 带宽**（MoE 专家 offload 到 CPU 时尤其明显）。
+- 机制：一个后端进入 prefill 时独占带宽，检测到 SSE 第一个 chunk（= prefill / 内存交换密集期结束）即放行下一个。
+- 这不是"轮流推理"，是**按带宽密集期做实时互斥**——首 token 就是密集期结束的信号。
+- 市面上 TTFT 调度是"事后统计调路由权重"，本机制是"事中拿信号做互斥放行"，两者原理不同。
+
+### 3. 上下文预算
+- 按 token 精确裁剪历史（调上游 `/tokenize`），保留 system + 最后一条 user。
+- 历史硬顶可调，避免前缀缓存因左边界漂移而全废。
+
+## 目录结构
+
+```
+nana-core/
+├── gateway/          # 骨架：网关主入口、上下文预算、SSE 续写、看门狗
+├── dispatch/         # 分发器：亲和、队列、首 token 闸门
+├── mods/             # 可选 MOD（接口契约，实现另放）
+│   ├── persona/      # 人格 MOD：激素 + 12 情欲 + 情绪脑 + 脑髓 C
+│   └── persistent-thinking/  # 常驻思考 MOD
+├── assets/           # 演示素材（pelican_bicycle.mp4）
+├── examples/         # 零依赖演示：mock_backend.py + demo.py（一键跑通全链路）
+├── docs/             # 实战文档
+├── .env.example      # 配置示例（环境变量说明）
+├── LICENSE           # MIT
+└── README.md
+```
+
+## MOD 接口契约
+
+骨架通过钩子总线与 MOD 交互，MOD 之间不直接 import，依赖由骨架中转。详见 `docs/MOD-接口契约.md`。
+
+## 快速开始
+
+**零依赖、无需 GPU —— 一条命令跑通全链路**（自动起 2 个假后端 + 网关 + 发并发请求，看完自动清理）：
+
+```bash
+python examples/demo.py
+```
+
+你会看到两路请求分别落到不同后端，第二路的首 token 被闸门延后（等第一路 prefill 结束才放行）——这就是多卡调度的核心机制，不用真卡也能验证。
+
+### 接真实后端（llama.cpp / vLLM 等 OpenAI 兼容服务）
+
+1. 先起你的推理后端（以 llama.cpp 为例，单卡 8080）：
+
+```bash
+llama-server -m model.gguf --port 8080 -c 131072
+```
+
+2. 配置网关（改环境变量，或复制 `.env.example` 为 `.env` 后 export）：
+
+```bash
+# 单卡
+CORE_PORT=8090 CORE_MODEL=local \
+CORE_BACKENDS='[{"name":"b0","url":"http://127.0.0.1:8080/v1"}]' \
+CORE_CTX=131072 \
+python -m gateway.server
+```
+
+双卡只需在 `CORE_BACKENDS` 里多加一个后端，闸门自动启用：
+
+```bash
+CORE_BACKENDS='[{"name":"b0","url":"http://127.0.0.1:8080/v1"},{"name":"b1","url":"http://127.0.0.1:8082/v1"}]' \
+CORE_PREFILL_GATE=1 python -m gateway.server
+```
+
+3. 像调用 OpenAI 一样发请求：
+
+```bash
+curl http://127.0.0.1:8090/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"local","messages":[{"role":"user","content":"你好"}],"stream":true}'
+```
+
+4. 看调度状态：`curl http://127.0.0.1:8090/health`（分发计数、闸门、队列深度都在里面）。
+
+> **依赖**：Python 3.8+，纯标准库，无需 pip install。MOD 可选依赖各自声明。
+
+## 设计原则
+
+- 骨架零人格：不内置任何角色设定、记忆、情绪数据。
+- 依赖中转：MOD 之间不互相 import，全部走骨架钩子。
+- 纯 stdlib：骨架不引入第三方依赖，import 无副作用。
+
+## 文档
+
+- `docs/双卡并发-使用说明.md` — 两张 8G 卡 + 32G 内存混跑 A3B 双并发的完整实战记录
+- `docs/MOD-接口契约.md` — 钩子总线设计

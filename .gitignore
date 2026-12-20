@@ -1,0 +1,57 @@
+# ===== 隐私：token / cookie / key（致命）=====
+.dsh-token
+*.cookie
+.d?cookie
+*dshcookie*
+web-url.txt
+cloud-api.json
+*api*key*
+*token*.txt
+*_token*
+*.pid
+
+# ===== 真实记忆 / 日志 / 截图 =====
+nana_memory.sqlite3
+memory_events/
+memory_backups/
+bro_chat_history*.json
+deep_talk_history.json
+deep_talk_metrics.jsonl
+autonomous_ideas.json
+autonomous.log
+*_state.json
+logs/
+screenshots/
+*.png
+*.jpg
+*.jpeg
+
+# ===== 大二进制 / 模型（不进仓库）=====
+models/
+*.gguf
+*.glb
+*.zip
+*.exe
+dist/
+build/
+
+# ===== Python 缓存 =====
+__pycache__/
+*.pyc
+*.pyo
+
+# ===== WorkBuddy / 编辑器元数据 =====
+*.miora
+
+# ===== 备份 / 临时（主人规矩：不留备份）=====
+*.bak
+*.bak_*
+*.orig
+*_backup*
+.bak-*
+_trash_*
+
+# ===== 本地配置 =====
+.env
+active-model.txt
+active-ctx.txt
