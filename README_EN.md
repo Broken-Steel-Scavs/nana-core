@@ -71,6 +71,8 @@ nana-core/
 ├── mods/             # optional MODs (interface contract; implementations separate)
 │   ├── persona/      # persona MOD (implemented): 12-drive state machine + hormones + emotion brain + brain-marrow C
 │   ├── memory/       # memory MOD (implemented): L0/L1/L2 layering + BM25 recall + recall service
+│   ├── desktop-panel/        # desktop-panel MOD (implemented): loopback control endpoint + token auth + detached launch
+│   ├── world-tools-cloud/    # bundle MOD (implemented): world seed + tool gate + summary router + TCP relay
 │   └── persistent-thinking/  # persistent-thinking MOD (placeholder)
 ├── assets/           # demo media (pelican_bicycle.mp4)
 ├── examples/         # zero-dependency demo: mock_backend.py + demo.py
@@ -88,6 +90,8 @@ The skeleton talks to MODs through a hook bus; MODs never import each other, all
 
 - **Persona MOD** (`mods/persona/`): 12-drive state machine (7 emotions + 5 desires) → 6 hormones → PAD/compound modes → emotion brain → brain-marrow C. Zero persona data, pure stdlib. The emotion brain defaults to the local gateway (no key); **a free cloud source is recommended** (e.g. Zhipu GLM-4-Flash) to cut latency and avoid occupying the logic brain's inference slot. See `mods/persona/README.md`.
 - **Memory MOD** (`mods/memory/`): L0 always-on (injected into system prefix) + L1 topic recall (injected into the user tail) + L2 archive; SQLite + bigram inverted index + BM25, zero real data. Acts as the `recall` service provider — persona / persistent-thinking MODs read via the skeleton's `bus_recall()`, never import directly. See `mods/memory/README.md`.
+- **Desktop-panel MOD** (`mods/desktop-panel/`): loopback-only (127.0.0.1) token-authenticated local control endpoint, action dispatch callback (GUI apps marshal to their UI thread themselves), and a detached process launcher (survives session job-object teardown). Framework only — no UI skin, no real buttons. See `mods/desktop-panel/README.md`.
+- **World-tools-cloud MOD** (`mods/world-tools-cloud/`): four independent utilities bundled — world-seed feeder (offline curiosity + optional filtered online refresh), tiered tool gate (identify heavy tools by description markers, prune on demand, fail-safe) + action audit, local-first summarization router (optional cloud fallback, never crashes compaction), and a protocol-agnostic TCP relay (HTTP/SSE/WS passthrough). See `mods/world-tools-cloud/README.md`.
 - **Persistent-thinking MOD** (`mods/persistent-thinking/`): interface contract placeholder, implementation pending.
 
 ## Quick Start
@@ -103,6 +107,8 @@ You'll see two requests land on different backends, with the second one's first 
 To see the Persona MOD evolve its 12 drives through conversation: `python examples/demo_persona.py` (a positive and a negative message, printing how joy/affection/yearning/sorrow change).
 
 To see the Memory MOD's L0/L1 injection and recall routing: `python examples/demo_memory.py` (seeds a few memories, prints L0 injected into system, L1 appended to user, and hits via `bus_recall()`).
+
+Desktop-panel MOD: `python examples/demo_desktop_panel.py` (local control endpoint + token auth, no GUI). Bundle MOD: `python examples/demo_world_tools_cloud.py` (world seed / tool gate / summary router / TCP relay, no network).
 
 ### Wire up real backends (llama.cpp / vLLM / any OpenAI-compatible service)
 

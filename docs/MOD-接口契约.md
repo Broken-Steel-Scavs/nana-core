@@ -68,6 +68,23 @@ L2 archive  归档 → 不注入，留盘
 - 挂载：`MemoryMod(register_hook=server.register_hook, register_recall=server.register_recall_provider)`。
 - 零真实数据，运行时库落 `.state/`（gitignore）。
 
+## 桌面组件 MOD（`mods/desktop-panel/`）
+
+服务型 MOD，不挂钩子总线，提供 `panel-control` / `detached-launch` 能力。
+
+- 本地控制端点只绑 127.0.0.1 + token 鉴权；改状态的动作走 `dispatch(name, arg)` 回调，GUI 应用自行把任务投递到 UI 线程（模块绝不碰 UI 线程）。
+- 分离式进程启动器：`pythonw` + `DETACHED_PROCESS`（Windows）/ `start_new_session`（POSIX），绕开会话 job object 把长驻进程一起杀掉。
+- 纯框架，不含任何 UI 皮肤/真实按钮/硬编码 token。
+
+## 整合 MOD（`mods/world-tools-cloud/`）
+
+四个独立工具整合，挂一个 `on_request`（世界种子注入 + 工具闸门）。
+
+- `world.py` 世界种子：离线好奇库打底 + 可选低频联网（过滤敏感词），默认零联网零 token。
+- `tools.py` 工具闸门：按描述标记识别重型工具、按请求关键词按需裁剪，廉价工具常驻，fail-safe 全保留；附行为审计 JSONL。
+- `cloud.py` 摘要路由：本地优先、云端可选回退、双失败返回最小合法 completion 保住压缩；守卫 system / 恢复指引幂等注入。
+- `web.py` TCP 中继：把 127.0.0.1 服务暴露到隧道网卡，HTTP/SSE/WS 原样透传。
+
 ## 常驻思考 MOD（`mods/persistent-thinking/`）
 
 自主意识流 + 定时心跳。让 agent 在没人说话时也有自己的思绪。

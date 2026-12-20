@@ -1,0 +1,26 @@
+{
+  "name": "world-tools-cloud",
+  "version": "0.1.0",
+  "description": "Bundle of four independent utilities: world-seed feeder (offline curiosity + optional online refresh), tiered tool gate + action audit, local-first summarization router with fallback, and protocol-agnostic TCP relay. Framework-only, no real data or network by default.",
+  "type": "bundle",
+  "hooks": ["on_request"],
+  "provides": ["world-seed", "tool-gate", "action-audit", "summarize", "tcp-relay"],
+  "requires": [],
+  "entry": "mod.py",
+  "config": {
+    "WTC_WORLD": "0=disable world-seed injection on request (default 1)",
+    "WTC_GATE": "0=disable tool gating on request (default 1)",
+    "WORLD_ONLINE": "1=enable online refresh (default 0, offline-only)",
+    "WORLD_REFRESH_SEC": "online refresh interval (default 1200)",
+    "TOOL_GATE": "0=disable tool gating (default 1)",
+    "ROUTE_CLOUD": "1=cloud-first summarization (default 0, local-only)",
+    "ROUTE_LOCAL_URL": "local chat completions endpoint",
+    "ROUTE_LOCAL_MODEL": "local model id (default local)"
+  },
+  "submodules": {
+    "world.py": "world_seed() / refresh() / status()",
+    "tools.py": "ToolGate.prune() / ActionAudit",
+    "cloud.py": "summarize() / summarize_stream() / status()",
+    "web.py": "Relay / relay_command()"
+  }
+}

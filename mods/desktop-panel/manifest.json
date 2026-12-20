@@ -1,0 +1,15 @@
+{
+  "name": "desktop-panel",
+  "version": "0.1.0",
+  "description": "Desktop panel control framework: loopback-only token-authenticated HTTP control endpoint, action dispatch (marshal to UI thread), and detached process launcher. Framework only — no UI toolkit or real actions bundled.",
+  "type": "service",
+  "hooks": [],
+  "provides": ["panel-control", "detached-launch"],
+  "requires": [],
+  "entry": "mod.py",
+  "config": {
+    "state_dir": "runtime state dir (default <mod>/.state, gitignored)",
+    "token_path": "token file (default <state_dir>/ctl-token.txt)",
+    "port": "first port to try (default 15173, falls back 15174/15175)"
+  }
+}
