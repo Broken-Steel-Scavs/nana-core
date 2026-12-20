@@ -2,6 +2,8 @@
 
 > An OpenAI-compatible local LLM gateway skeleton. Runs Qwen4-35B-A3B MoE on consumer GPUs with session-affinity dispatch and first-token gating — true dual-GPU concurrency at 60 tok/s on a single card.
 
+> No GPU? A CPU-only mode runs the same OpenAI-compatible gateway locally with `-ngl 0` — no graphics card required, setup handled by an AI assistant.
+
 > [English README](README_EN.md) · 中文文档
 
 > **消费级显卡，跑出并发。** 两张 8G 消费卡 + 32G 内存，混跑 Qwen4-35B-A3B（35B 总参数 / 3B 激活），撑住双会话并发。不靠大显存、不靠 NCCL、不靠高速互联——靠调度把每张卡的每一分带宽压榨出来。

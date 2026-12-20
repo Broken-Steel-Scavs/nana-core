@@ -4,6 +4,8 @@
 
 > **Consumer GPUs, real concurrency.** Two 8GB consumer GPUs + 32GB RAM, running Qwen4-35B-A3B (35B total / 3B active) with two concurrent sessions. No big VRAM, no NCCL, no high-speed interconnect — just scheduling that squeezes every drop of bandwidth out of each card.
 
+> **No GPU? Still local.** A CPU-only mode runs the same OpenAI-compatible gateway with `-ngl 0` — no graphics card required, setup handled by an AI assistant.
+
 > **Never used GitHub? Skip that step.** Copy the line below to your AI assistant — it will clone, install, start and verify everything for you. You don't type a single command:
 >
 > ```
