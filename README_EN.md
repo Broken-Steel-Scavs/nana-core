@@ -2,7 +2,7 @@
 
 > [中文文档](README.md) · English
 
-> **Bargain-bin hardware, real concurrency.** Two second-hand 8GB consumer GPUs + 32GB RAM, running Qwen4-35B-A3B (35B total / 3B active) with two concurrent sessions. No big VRAM, no NCCL, no high-speed interconnect — just scheduling that squeezes every bit of bandwidth out of cheap hardware.
+> **Consumer GPUs, real concurrency.** Two 8GB consumer GPUs + 32GB RAM, running Qwen4-35B-A3B (35B total / 3B active) with two concurrent sessions. No big VRAM, no NCCL, no high-speed interconnect — just scheduling that squeezes every drop of bandwidth out of each card.
 
 <video src="assets/pelican_bicycle.mp4" controls width="600"></video>
 
@@ -10,11 +10,11 @@ An OpenAI-compatible inference gateway skeleton. **Single-GPU / multi-GPU alike*
 
 ---
 
-## The Pitch: Bargain Hardware, Concurrent Inference
+## The Pitch: Consumer GPUs, Concurrent Inference
 
-Almost every multi-instance serving stack out there assumes **good hardware** — large VRAM, NVLink/NCCL, P2P. None of it runs on a pair of old consumer cards. This project answers a different question: **can cheap hardware deliver usable concurrency? Yes.**
+Almost every multi-instance serving stack out there assumes **high-end hardware** — large VRAM, NVLink/NCCL, P2P. None of it runs on a pair of consumer cards. This project answers a different question: **can consumer GPUs deliver usable concurrency? Yes.**
 
-### Tested hardware (all second-hand / bargain-bin)
+### Tested hardware
 
 | Part | Model | VRAM / Capacity | Backend |
 |---|---|---|---|
@@ -46,9 +46,9 @@ The flagship is **Qwen4-35B-A3B-UD-IQ3_XXS** (`qwen4_moe`, 35B total / 3B active
 
 Cloud optional: Zhipu GLM-4-Flash (free) for the emotion brain, DeepSeek online for the logic brain — this repo contains no keys. Full flags, download sources and gotchas: `docs/推荐模型.md` (Chinese).
 
-### Why "bargain hardware" and not "taming 35B"
+### Why "consumer GPUs" and not "taming 35B"
 
-Only **3B parameters are active** — that's the real reason it fits on 8GB, not brute-forcing 35B through VRAM. The point isn't "we're faster", it's **"even hardware this bad can run it — and I documented exactly how."** This methodology only holds for small-VRAM + shared-bandwidth setups; on a 24GB/48GB card most of these optimizations become irrelevant.
+Only **3B parameters are active** — that's the real reason it fits on 8GB, not brute-forcing 35B through VRAM. The point isn't "we're faster", it's **"consumer GPUs can run this too — and I documented exactly how."** This methodology only holds for small-VRAM + shared-bandwidth setups; on a 24GB/48GB card most of these optimizations become irrelevant.
 
 ---
 
