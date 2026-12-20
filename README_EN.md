@@ -32,6 +32,20 @@ One process per card, two backends, one unified gateway entry point. Real-world 
 
 > Full war story, memory accounting and source-level evidence: `docs/双卡并发-使用说明.md` (Chinese).
 
+### Recommended models
+
+The flagship is **Qwen4-35B-A3B-UD-IQ3_XXS** (`qwen4_moe`, 35B total / 3B active, IQ3_XXS) — every dual-GPU number above was measured with it. Four more field-tested models, by use case:
+
+| Use case | Model | Size | Notes |
+|---|---|---|---|
+| **Dual-concurrency flagship** | Qwen4-35B-A3B-UD-IQ3_XXS | ~28GB (2 shards) | MoE 3B active + MTP draft=2, ~60 tok/s hot-cache steady state |
+| Daily brain (fast) | Qwen3.5-9B-Q4_K_M | 5.3GB | Dense 9B, fully in VRAM, strong Chinese/reasoning |
+| Uncensored comparison | Qwen3-8B-Abliterated | 4.7GB | abliteration, "bold vs. smart" A/B test |
+| Vision | Qwen3-VL-8B-Instruct-Q4_K_M | 4.7GB + 1.1GB | multimodal, needs mmproj |
+| Voice / fast thinking | Qwen3-1.7B-Q8_0 | 1.8GB | tiny and fast, text only |
+
+Cloud optional: Zhipu GLM-4-Flash (free) for the emotion brain, DeepSeek online for the logic brain — this repo contains no keys. Full flags, download sources and gotchas: `docs/推荐模型.md` (Chinese).
+
 ### Why "bargain hardware" and not "taming 35B"
 
 Only **3B parameters are active** — that's the real reason it fits on 8GB, not brute-forcing 35B through VRAM. The point isn't "we're faster", it's **"even hardware this bad can run it — and I documented exactly how."** This methodology only holds for small-VRAM + shared-bandwidth setups; on a 24GB/48GB card most of these optimizations become irrelevant.
