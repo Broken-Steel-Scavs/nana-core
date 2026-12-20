@@ -6,7 +6,7 @@
 
 <video src="assets/pelican_bicycle.mp4" controls width="600" poster=""><em>演示视频：pelican on a bicycle（10s）</em></video>
 
-一个 OpenAI 兼容的推理网关骨架。**单卡 / 多卡通吃**，核心能力是会话亲和分发 + 首 token 闸门调度。人格、记忆、情绪、常驻思考等能力以 MOD 形式挂载，骨架本身不含任何人格数据。
+一个 OpenAI 兼容的推理网关骨架。**单卡 / 多卡通吃**，核心能力是会话亲和分发 + 首 token 闸门调度。人格、记忆、情绪、持续工作等能力以 MOD 形式挂载，骨架本身不含任何人格数据。
 
 ---
 
@@ -73,7 +73,7 @@ nana-core/
 │   ├── memory/       # 记忆 MOD（已实现）：L0/L1/L2 分层 + BM25 召回 + recall 服务
 │   ├── desktop-panel/        # 桌面组件 MOD（已实现）：本地控制端点 + token 鉴权 + 分离式启动
 │   ├── world-tools-cloud/    # 整合 MOD（已实现）：世界种子 + 工具闸门 + 摘要路由 + TCP 中继
-│   └── persistent-thinking/  # 常驻思考 MOD（占位）
+│   └── persistent-thinking/  # 持续工作 MOD（已实现）：规划拆模块 + 逐模块深耕 + 双卡监工
 ├── assets/           # 演示素材（pelican_bicycle.mp4）
 ├── examples/         # 零依赖演示：mock_backend.py + demo.py（一键跑通全链路）
 ├── docs/             # 实战文档
@@ -84,15 +84,15 @@ nana-core/
 
 ## MOD 接口契约
 
-骨架通过钩子总线与 MOD 交互，MOD 之间不直接 import，依赖由骨架中转。钩子（`on_request`/`on_first_token`/`on_response`/`mood_tick`）负责"按序改写/通知"；服务总线（`register_service` / `bus_recall`）负责"能力提供与查询"——记忆 MOD 提供 `recall`，人格/常驻思考 MOD 经骨架读取。详见 `docs/MOD-接口契约.md`。
+骨架通过钩子总线与 MOD 交互，MOD 之间不直接 import，依赖由骨架中转。钩子（`on_request`/`on_first_token`/`on_response`/`mood_tick`）负责"按序改写/通知"；服务总线（`register_service` / `bus_recall`）负责"能力提供与查询"——记忆 MOD 提供 `recall`，人格 MOD 经骨架读取。持续工作 MOD 是独立服务型，不挂钩子、不读 `recall`。详见 `docs/MOD-接口契约.md`。
 
 ### 已实现 MOD
 
 - **人格 MOD**（`mods/persona/`）：七情五欲 12 维状态机 → 6 激素 → PAD/复合模式 → 情绪脑 → 脑髓 C。零角色数据，纯 stdlib。默认情绪脑走本地网关（零 key），**建议配一个免费在线源**（如智谱 GLM-4-Flash）以降低延迟、不占逻辑脑推理槽。详见 `mods/persona/README.md`。
-- **记忆 MOD**（`mods/memory/`）：L0 常驻（进 system 静态前缀）+ L1 话题召回（进 user 动态尾）+ L2 归档；SQLite + bigram 倒排 + BM25，零真实数据。作为 `recall` 服务 provider，人格/常驻思考 MOD 经骨架 `bus_recall()` 中转读取，互不 import。详见 `mods/memory/README.md`。
+- **记忆 MOD**（`mods/memory/`）：L0 常驻（进 system 静态前缀）+ L1 话题召回（进 user 动态尾）+ L2 归档；SQLite + bigram 倒排 + BM25，零真实数据。作为 `recall` 服务 provider，人格 MOD 经骨架 `bus_recall()` 中转读取，互不 import。详见 `mods/memory/README.md`。
 - **桌面组件 MOD**（`mods/desktop-panel/`）：只绑 127.0.0.1 + token 鉴权的本地控制端点，动作派发回调（GUI 应用自行投递到 UI 线程），分离式进程启动器（绕开会话 job object 被杀）。纯框架，不含任何 UI 皮肤/真实按钮。详见 `mods/desktop-panel/README.md`。
 - **整合 MOD**（`mods/world-tools-cloud/`）：四个独立工具整合——世界种子供料（离线好奇库 + 可选联网过滤）、工具分级闸门（按描述标记识别重型工具、按需裁剪、fail-safe）+ 行为审计、本地优先摘要路由（云端可选回退、绝不崩压缩）、协议无关 TCP 中继（HTTP/SSE/WS 透传）。详见 `mods/world-tools-cloud/README.md`。
-- **常驻思考 MOD**（`mods/persistent-thinking/`）：接口契约占位，实现待续。
+- **持续工作 MOD**（`mods/persistent-thinking/`）：一句话目标 → 连拆 2 轮 + 第 3 轮校验出模块清单 → 逐模块循环深耕（每轮做一处、报 READY/MORE，READY 只切模块、绝不全局结束）；停止权只在 `stop()`/预算/轮次上限。**单卡**工作脑串行、不挂监工；**双卡**工作脑 + 独立监工脑两会话分卡、目检结论回灌。全部推理经网关，不直连后端。详见 `mods/persistent-thinking/README.md`。
 
 ## 快速开始
 
@@ -109,6 +109,8 @@ python examples/demo.py
 想看记忆 MOD 的 L0/L1 分层注入与召回中转：`python examples/demo_memory.py`（预置几条记忆，打印注入到 system 的 L0、追加到 user 的 L1，以及经骨架 `bus_recall()` 的命中）。
 
 桌面组件 MOD：`python examples/demo_desktop_panel.py`（本地控制端点 + token 鉴权，无需 GUI）。整合 MOD：`python examples/demo_world_tools_cloud.py`（世界种子/工具闸门/摘要路由/TCP 中继，无需网络）。
+
+持续工作 MOD：`python examples/demo_persistent_thinking.py`（自动起单卡/双卡两种网关，演示规划拆模块 + 逐模块深耕 + 双卡监工回灌，跑完自动清理）。
 
 ### 接真实后端（llama.cpp / vLLM 等 OpenAI 兼容服务）
 

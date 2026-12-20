@@ -4,7 +4,7 @@
 
 1. **骨架零人格**：本体不含任何角色设定、记忆、情绪数据。
 2. **MOD 之间不直接 import**：人格 MOD 要读记忆，不 `import memory_mod`，而是向总线喊一声"召回"；依赖由骨架中转。
-3. **依赖方向定死**：记忆 MOD 在人格 MOD 之下——人格（情绪+激素+常驻思考）内部闭环，但三者都吃记忆召回。
+3. **依赖方向定死**：记忆 MOD 在人格 MOD 之下——人格（12 情欲 + 激素 + 情绪脑 + 脑髓 C）内部闭环，但吃记忆召回。持续工作 MOD 是独立服务型，不读 `recall`、不挂钩子。
 
 ## 钩子清单
 
@@ -21,7 +21,7 @@
 
 | 服务名 | 提供方 | 调用方 | 骨架 API | 返回 | 骨架状态 |
 |---|---|---|---|---|---|
-| `recall` | 记忆 MOD | 人格 / 常驻思考 MOD | `register_service("recall", fn)` / `bus_recall(query, ...)` | 记忆片段列表 | 已实现 |
+| `recall` | 记忆 MOD | 人格 MOD | `register_service("recall", fn)` / `bus_recall(query, ...)` | 记忆片段列表 | 已实现 |
 
 `recall` 不是"按序链式"钩子，而是"多 provider 聚合"服务：所有 provider 的命中合并返回；无 provider 时返回 `[]`，骨架零记忆也能推理。MOD 之间不直接 import，调用方只经骨架 `bus_recall()`。
 
@@ -55,7 +55,7 @@
 
 ## 记忆 MOD（`mods/memory/`）
 
-分层记忆，作为 `recall` 服务 provider。依赖方向在人格 MOD 之下——人格与常驻思考都吃它的召回。
+分层记忆，作为 `recall` 服务 provider。依赖方向在人格 MOD 之下——人格吃它的召回。
 
 ```
 L0 core     常驻 → 注入 system（静态前缀，缓存稳定）
@@ -85,12 +85,17 @@ L2 archive  归档 → 不注入，留盘
 - `cloud.py` 摘要路由：本地优先、云端可选回退、双失败返回最小合法 completion 保住压缩；守卫 system / 恢复指引幂等注入。
 - `web.py` TCP 中继：把 127.0.0.1 服务暴露到隧道网卡，HTTP/SSE/WS 原样透传。
 
-## 常驻思考 MOD（`mods/persistent-thinking/`）
+## 持续工作 MOD（`mods/persistent-thinking/`）
 
-自主意识流 + 定时心跳。让 agent 在没人说话时也有自己的思绪。
+规划驱动的工程引擎：一句话目标 → 自动拆模块 → 逐模块循环深耕，一直跑到人喊停。
+（不是"自主意识流冒念头"——那是另一回事；这里来自 `persistent_engine_v2` 的设计。）
 
-- 内源漂移：OU 过程，定时一步落盘。
-- 主动话语：基于心境 + 记忆触发主动开口。
-- 依赖：`recall`（读记忆）、`mood_tick`（拿心境）。
+- `planner.py`：连拆 2 轮 + 第 3 轮校验 → 模块清单；三轮同构 prompt 保 KV 前缀缓存；鲁棒 JSON 抠取。
+- `engine.py`：逐模块深耕，每轮做一处（真实改动 + build + 写 OPTIMIZE-LOG）；模型报 `READY`/`MORE`，
+  `READY` 只切下一个模块、**绝不结束全局**。停止权只在 `stop()` / 预算 / 轮次上限。
+- `watchdog.py`：双卡监工脑独立会话目检，结论回灌工作脑下一轮 prompt；单卡自动禁用（避免抢带宽）。
+- `gateway_brain.py`：全部推理经网关一个地址，单/双卡由骨架 `Dispatcher` 决定，不直连后端。
+- 依赖：无（独立服务型 MOD，不挂钩子、不读 `recall`）。
+- 单卡 `mode=single` 工作脑串行；双卡 `mode=dual` 工作脑+监工脑两会话分卡、KV 各自独立。
 
-> 谁会不想养一个有自己思想的宝宝呢。
+详见 `mods/persistent-thinking/README.md`。

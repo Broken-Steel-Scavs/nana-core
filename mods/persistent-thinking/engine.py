@@ -1,0 +1,268 @@
+# -*- coding: utf-8 -*-
+r"""持续工作引擎 —— 规划定稿后，逐模块循环深耕，一直跑到人喊停。
+
+从 persistent_engine_v2.py 移植的核心（主人 2026-12-20 定方向）：
+  * 一句话目标 → 规划拆分 → 逐模块调度。
+  * 每轮只做一处：挑一个点做深做实，做真实可见的改动 + build + 写 OPTIMIZE-LOG。
+  * 模型只报 READY（本模块这一处做完）/ MORE（还有料）；
+    ★ READY 只切下一个模块，绝不结束全局 —— 停止权只在 stop.flag / 预算 / 轮次上限。
+  * 单卡：工作脑串行深耕。
+    双卡：工作脑主线程 + 监工脑独立会话（不同会话指纹 → 网关分到另一张卡），
+          监工结论回灌工作脑下一轮 prompt（不阻塞工作脑）。
+
+引擎通过 GatewayBrain 经网关推理（单/双卡调度全在骨架 Dispatcher），
+不直连任何后端。纯 stdlib。
+"""
+import json
+import os
+import time
+
+from gateway_brain import GatewayBrain, gateway_status
+
+S_IDLE, S_RUNNING, S_YIELD, S_STOPPED, S_ERROR = (
+    "idle", "running", "yielding", "stopped", "error")
+TAG_READY, TAG_MORE = "READY", "MORE"
+
+DEFAULT_MAX_ROUNDS = 320
+DEFAULT_BUDGET_SEC = 28800
+
+
+def parse_round(reply, round_no):
+    """解析工作轮回复。只认轮级信号；模型写 DONE 也降级成 READY。"""
+    text = (reply or "").strip()
+    status = TAG_MORE
+    progress, next_step = "", ""
+    for line in text.splitlines():
+        s = line.strip()
+        su = s.upper()
+        if su.startswith("PROGRESS:") or su.startswith("进度："):
+            progress = s.split(":", 1)[-1].split("：", 1)[-1].strip()
+        elif su.startswith("NEXT:") or su.startswith("下一步："):
+            next_step = s.split(":", 1)[-1].split("：", 1)[-1].strip()
+        elif su.startswith("STATUS:"):
+            v = su.split(":", 1)[-1].strip()
+            status = TAG_READY if any(k in v for k in ("READY", "DONE", "完成")) else TAG_MORE
+    if "[[READY]]" in text.upper() or "【完成】" in text:
+        status = TAG_READY
+    if not progress:
+        progress = text.replace("\n", " ")[:120]
+    return {"round": round_no, "ts": time.time(), "status": status,
+            "progress": progress, "next": next_step, "excerpt": text[-400:]}
+
+
+def build_work_prompt(goal, project_path, module, module_history, round_no, watchdog_fb=""):
+    """工作轮：只说当前模块本轮做一处，不让她判断整个任务。"""
+    parts = ["【持续模式 · 第 %d 轮 · 当前模块：%s】" % (round_no, module["name"]),
+             "总目标：" + goal, "项目地址：" + project_path]
+    if module.get("files"):
+        parts.append("这个模块涉及的文件：" + ", ".join(module["files"]))
+    if module.get("plan"):
+        parts.append("这个模块的细化方向：" + module["plan"])
+    if module_history:
+        parts.append("")
+        parts.append("这个模块你已经做过的（别重复，接着往下做）：")
+        for p in module_history[-4:]:
+            parts.append("  第%s轮：%s" % (p["round"], p["progress"]))
+    parts.extend([
+        "", "本轮就做一处：在这个模块里挑一个点做深、做实，做一处真实可见的改动。"
+        "别贪多，一次做透一处比铺十处半吊子强。", "",
+        "本轮纪律：",
+        "- 改动要真的落到文件上，有真实的渲染/逻辑调用点，不是只在日志里写'已接入'；",
+        "- 改完跑一次 build 确认没写坏；",
+        "- 把这一处写进项目的 OPTIMIZE-LOG.md，它是你跨轮续跑的记忆锚点。", "",
+    ])
+    if watchdog_fb:
+        parts.append("★ " + watchdog_fb + "")
+        parts.append("")
+    parts.extend([
+        "做完这一处，严格按三行开头输出（给系统看，正文用第一人称）：",
+        "PROGRESS: <一句话说清这一轮实际做成了什么、改了哪个文件>",
+        "STATUS: READY 或 MORE",
+        "NEXT: <MORE 时说下一处准备做什么；READY 可留空>", "",
+        "<给主人看的正文：短，第一人称>", "",
+        "说明：READY 只表示'本模块这一处做完了'，系统会自动切到下一个模块，"
+        "不用你判断整个目标完成没；MORE 表示这个模块还有值得做的。"
+        "整个任务何时结束由主人和系统决定，不用你操心。", "",
+    ])
+    return "\n".join(parts)
+
+
+class PersistentEngine:
+    """逐模块深耕引擎。ask 走 GatewayBrain（经网关，单/双卡由 Dispatcher 决定）。
+
+    ask_fn / watchdog 可注入自测。状态落 state_path（可选）。
+    """
+
+    def __init__(self, brain=None, log=None, state_path=None, ask_fn=None,
+                 watchdog=None, watchdog_every=2, yield_wait=8, between=3,
+                 max_consec_fail=3, respect_busy=True):
+        self.brain = brain or GatewayBrain(log=log)
+        self.log = log or (lambda m: None)
+        self.state_path = state_path
+        self.ask_fn = ask_fn                # 自测注入 ask(prompt)->str
+        self.watchdog = watchdog            # 监工对象（submit/start/stop），None=单卡
+        self.watchdog_every = watchdog_every
+        self.yield_wait = yield_wait
+        self.between = between
+        self.max_consec_fail = max_consec_fail
+        self.respect_busy = respect_busy
+        self._stop = False
+        self.state = {"status": S_IDLE}
+
+    def _save(self, **kw):
+        self.state.update(kw)
+        if self.state_path:
+            try:
+                d = os.path.dirname(self.state_path)
+                if d:
+                    os.makedirs(d, exist_ok=True)
+                with open(self.state_path, "w", encoding="utf-8") as f:
+                    json.dump(self.state, f, ensure_ascii=False, indent=1)
+            except Exception:  # noqa: BLE001
+                pass
+        return self.state
+
+    def _ask(self, prompt):
+        if self.ask_fn is not None:
+            return self.ask_fn(prompt)
+        return self.brain.ask(
+            "你是一个能调用工具的自主 agent，持续深耕项目模块直到完成。",
+            prompt, max_tokens=1024, temperature=0.6, fallback="")
+
+    def stop(self):
+        self._stop = True
+
+    def _guard(self, t0, budget_sec):
+        """停/让位护栏。返回 'stop' 或 'go'。网关不可达不傻等（靠熔断）。"""
+        if self._stop or time.time() - t0 >= budget_sec:
+            return "stop"
+        if self.respect_busy:
+            while gateway_status(gateway=self.brain.gateway)["busy"]:
+                if self._stop or time.time() - t0 >= budget_sec:
+                    return "stop"
+                self._save(status=S_YIELD, error="主人正在使用，让位中")
+                time.sleep(self.yield_wait)
+        self._save(error="")
+        return "go"
+
+    def run(self, goal, project_path, modules, max_rounds=DEFAULT_MAX_ROUNDS,
+            budget_sec=DEFAULT_BUDGET_SEC):
+        """逐模块深耕主循环。modules 为 planner.plan() 定稿清单。
+        返回最终 state。★ READY 只切下一模块，绝不全局结束。"""
+        self._stop = False
+        t0 = time.time()
+        rounds, consec_fail, module_idx = 0, 0, 0
+        history, module_history = [], {}
+        status = S_RUNNING
+        self._save(status=S_RUNNING, goal=goal, project_path=project_path,
+                   started_at=t0, rounds=0, max_rounds=max_rounds,
+                   budget_sec=budget_sec, modules_count=len(modules),
+                   current_module=modules[0]["id"] if modules else "",
+                   progress=[], error="", watchdog_enabled=bool(self.watchdog))
+        self.log("持续工作启动：%s | %s | 上限 %d 轮/%d 秒" % (
+            goal, project_path or "(未指定)", max_rounds, budget_sec))
+        if self.watchdog:
+            try:
+                self.watchdog.start()
+            except Exception as ex:  # noqa: BLE001
+                self.log("监工启动失败: %s" % ex)
+
+        try:
+            while status == S_RUNNING and rounds < max_rounds:
+                if self._guard(t0, budget_sec) == "stop":
+                    status = S_STOPPED; break
+                if not modules:
+                    status = S_ERROR; self._save(error="模块清单为空"); break
+                if module_idx >= len(modules):
+                    module_idx = 0
+                module = modules[module_idx]
+                round_no = rounds + 1
+                mh = module_history.setdefault(module["id"], [])
+
+                # 监工回灌：每 N 轮触发一次目检，结论注入本轮 prompt
+                wd_fb = ""
+                if self.watchdog:
+                    wd = self.watchdog.latest() if hasattr(self.watchdog, "latest") else None
+                    if wd:
+                        wd_fb = self.watchdog.feedback_line(wd)
+                    if round_no % self.watchdog_every == 0:
+                        self.watchdog.submit({"round": round_no, "module": module,
+                                              "history": mh})
+                    self.log("第 %d 轮：模块[%s]%s" % (
+                        round_no, module["name"], "（带监工反馈）" if wd_fb else ""))
+
+                prompt = build_work_prompt(goal, project_path, module, mh, round_no, wd_fb)
+                self._save(status=S_RUNNING, rounds=round_no,
+                           current_module=module["id"], elapsed_sec=int(time.time() - t0))
+                reply, err = "", ""
+                try:
+                    reply = self._ask(prompt)
+                except Exception as ex:  # noqa: BLE001
+                    err = str(ex)
+                if err or not (reply or "").strip():
+                    consec_fail += 1
+                    if consec_fail >= self.max_consec_fail:
+                        status = S_ERROR
+                        self._save(error="连续 %d 轮调用失败（%s）" % (consec_fail, err or "空回复"))
+                        self.log("熔断：%s" % self.state["error"])
+                        break
+                else:
+                    consec_fail = 0
+
+                item = parse_round(reply, round_no)
+                history.append(item); mh.append(item)
+                module["rounds"] = int(module.get("rounds", 0)) + 1
+                rounds = round_no
+                # ★ READY 只切下一模块，绝不结束全局（DONE 已被 parse_round 降级）
+                if item["status"] == TAG_READY:
+                    self.log("第 %d 轮：本模块做完（READY），切下一个模块" % round_no)
+                    module_idx = (module_idx + 1) % len(modules)
+                else:
+                    self.log("第 %d 轮：本模块还有料（MORE），继续" % round_no)
+                self._save(status=S_RUNNING, rounds=rounds, progress=history,
+                           modules=modules, current_module=modules[module_idx]["id"],
+                           elapsed_sec=int(time.time() - t0))
+                time.sleep(self.between)
+            else:
+                status = S_STOPPED
+                self.log("达到轮次上限 %d" % max_rounds)
+        except Exception as ex:  # noqa: BLE001
+            status = S_ERROR; self._save(error=str(ex))
+        finally:
+            if self.watchdog:
+                try:
+                    self.watchdog.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+        final = self._save(status=status, rounds=rounds, progress=history,
+                           finished_at=time.time(), elapsed_sec=int(time.time() - t0))
+        self.log("结束 status=%s rounds=%d" % (status, rounds))
+        return final
+
+    def status(self):
+        return {"state": self.state, "brain": self.brain.status()}
+
+
+if __name__ == "__main__":
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        # 假 ask：前两轮 MORE，第三轮 READY（切模块）
+        n = {"i": 0}
+        def ask(prompt):
+            n["i"] += 1
+            if n["i"] == 3:
+                return "PROGRESS: 渲染光影做完\nSTATUS: READY\nNEXT: "
+            return "PROGRESS: 第%d轮细化一处\nSTATUS: MORE\nNEXT: 继续" % n["i"]
+        mods = [{"id": "m1", "name": "渲染", "files": ["a.js"], "plan": "光影", "rounds": 0},
+                {"id": "m2", "name": "UI", "files": ["b.js"], "plan": "HUD", "rounds": 0}]
+        eng = PersistentEngine(state_path=os.path.join(td, "s.json"), ask_fn=ask,
+                               between=0, respect_busy=False)
+        final = eng.run("优化游戏", "/proj", mods, max_rounds=5)
+        assert final["status"] == "stopped" and final["rounds"] == 5, final
+        # ★ 关键：READY 后切到 m2，且全局没停（跑满 5 轮）
+        assert final["current_module"] in ("m1", "m2")
+        assert any(x["status"] == "READY" for x in final["progress"]), "应有 READY"
+        # DONE 降级为 READY
+        p = parse_round("STATUS: DONE\nPROGRESS: 自判完成", 9)
+        assert p["status"] == TAG_READY, "模型写 DONE 必须降级为 READY"
+        print("ENGINE SELF-CHECK OK |", final["status"], final["rounds"], "rounds")

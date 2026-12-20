@@ -6,7 +6,7 @@
 
 <video src="assets/pelican_bicycle.mp4" controls width="600"></video>
 
-An OpenAI-compatible inference gateway skeleton. **Single-GPU / multi-GPU alike** — its core is session-affinity dispatch plus a first-token gate. Persona, memory, emotion and persistent thinking attach as MODs; the skeleton itself contains no persona data.
+An OpenAI-compatible inference gateway skeleton. **Single-GPU / multi-GPU alike** — its core is session-affinity dispatch plus a first-token gate. Persona, memory, emotion and persistent working attach as MODs; the skeleton itself contains no persona data.
 
 ---
 
@@ -73,7 +73,7 @@ nana-core/
 │   ├── memory/       # memory MOD (implemented): L0/L1/L2 layering + BM25 recall + recall service
 │   ├── desktop-panel/        # desktop-panel MOD (implemented): loopback control endpoint + token auth + detached launch
 │   ├── world-tools-cloud/    # bundle MOD (implemented): world seed + tool gate + summary router + TCP relay
-│   └── persistent-thinking/  # persistent-thinking MOD (placeholder)
+│   └── persistent-thinking/  # persistent-working MOD (implemented): plan→split modules→deepen iteratively + dual-GPU watchdog
 ├── assets/           # demo media (pelican_bicycle.mp4)
 ├── examples/         # zero-dependency demo: mock_backend.py + demo.py
 ├── docs/             # war stories & contracts
@@ -84,15 +84,15 @@ nana-core/
 
 ## MOD Interface Contract
 
-The skeleton talks to MODs through a hook bus; MODs never import each other, all dependencies are routed through the skeleton. Hooks (`on_request`/`on_first_token`/`on_response`/`mood_tick`) handle ordered rewrite/notify; the service bus (`register_service` / `bus_recall`) handles capability provision and queries — the Memory MOD provides `recall`, consumed by persona / persistent-thinking MODs through the skeleton. See `docs/MOD-接口契约.md` (Chinese).
+The skeleton talks to MODs through a hook bus; MODs never import each other, all dependencies are routed through the skeleton. Hooks (`on_request`/`on_first_token`/`on_response`/`mood_tick`) handle ordered rewrite/notify; the service bus (`register_service` / `bus_recall`) handles capability provision and queries — the Memory MOD provides `recall`, consumed by the Persona MOD through the skeleton. The persistent-working MOD is a standalone service: no hooks, no `recall`. See `docs/MOD-接口契约.md` (Chinese).
 
 ### Implemented MODs
 
 - **Persona MOD** (`mods/persona/`): 12-drive state machine (7 emotions + 5 desires) → 6 hormones → PAD/compound modes → emotion brain → brain-marrow C. Zero persona data, pure stdlib. The emotion brain defaults to the local gateway (no key); **a free cloud source is recommended** (e.g. Zhipu GLM-4-Flash) to cut latency and avoid occupying the logic brain's inference slot. See `mods/persona/README.md`.
-- **Memory MOD** (`mods/memory/`): L0 always-on (injected into system prefix) + L1 topic recall (injected into the user tail) + L2 archive; SQLite + bigram inverted index + BM25, zero real data. Acts as the `recall` service provider — persona / persistent-thinking MODs read via the skeleton's `bus_recall()`, never import directly. See `mods/memory/README.md`.
+- **Memory MOD** (`mods/memory/`): L0 always-on (injected into system prefix) + L1 topic recall (injected into the user tail) + L2 archive; SQLite + bigram inverted index + BM25, zero real data. Acts as the `recall` service provider — the Persona MOD reads via the skeleton's `bus_recall()`, never import directly. See `mods/memory/README.md`.
 - **Desktop-panel MOD** (`mods/desktop-panel/`): loopback-only (127.0.0.1) token-authenticated local control endpoint, action dispatch callback (GUI apps marshal to their UI thread themselves), and a detached process launcher (survives session job-object teardown). Framework only — no UI skin, no real buttons. See `mods/desktop-panel/README.md`.
 - **World-tools-cloud MOD** (`mods/world-tools-cloud/`): four independent utilities bundled — world-seed feeder (offline curiosity + optional filtered online refresh), tiered tool gate (identify heavy tools by description markers, prune on demand, fail-safe) + action audit, local-first summarization router (optional cloud fallback, never crashes compaction), and a protocol-agnostic TCP relay (HTTP/SSE/WS passthrough). See `mods/world-tools-cloud/README.md`.
-- **Persistent-thinking MOD** (`mods/persistent-thinking/`): interface contract placeholder, implementation pending.
+- **Persistent-working MOD** (`mods/persistent-thinking/`): one-line goal → 2 planning passes + a verification pass yield a module list → iterative per-module deepening (each round does one thing, reports READY/MORE; READY only switches modules, never ends the whole task). Stop authority is only `stop()` / budget / round cap. **Single-GPU**: work brain serial, no watchdog. **Dual-GPU**: work brain + independent watchdog brain on separate sessions, inspection results fed back. All inference goes through the gateway, never direct to backends. See `mods/persistent-thinking/README.md`.
 
 ## Quick Start
 
@@ -109,6 +109,8 @@ To see the Persona MOD evolve its 12 drives through conversation: `python exampl
 To see the Memory MOD's L0/L1 injection and recall routing: `python examples/demo_memory.py` (seeds a few memories, prints L0 injected into system, L1 appended to user, and hits via `bus_recall()`).
 
 Desktop-panel MOD: `python examples/demo_desktop_panel.py` (local control endpoint + token auth, no GUI). Bundle MOD: `python examples/demo_world_tools_cloud.py` (world seed / tool gate / summary router / TCP relay, no network).
+
+Persistent-working MOD: `python examples/demo_persistent_thinking.py` (spins up single-GPU and dual-GPU gateways, demos planning→module split→per-module deepening + dual-GPU watchdog feedback, self-cleaning).
 
 ### Wire up real backends (llama.cpp / vLLM / any OpenAI-compatible service)
 

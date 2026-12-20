@@ -1,0 +1,22 @@
+{
+  "name": "persistent-thinking",
+  "version": "1.0.0",
+  "summary": "规划驱动的持续工作引擎：一句话目标→拆模块→逐模块循环深耕，单卡/双卡自适应",
+  "entry": "mod.py",
+  "provides": [
+    "persistent_work.start_work",
+    "persistent_work.stop",
+    "persistent_work.status",
+    "planner.plan",
+    "watchdog.inspect"
+  ],
+  "requires": [],
+  "hooks": [],
+  "mode_aware": {
+    "single": "工作脑串行深耕，不挂监工",
+    "dual": "工作脑 + 独立监工脑两会话，结论回灌"
+  },
+  "runtime_state": ".state/",
+  "stdlib_only": true,
+  "network": "仅经网关 GatewayBrain（默认 127.0.0.1:8090），不直连后端"
+}
