@@ -1,0 +1,163 @@
+# -*- coding: utf-8 -*-
+r"""Memory MOD entry — layered memory via the skeleton hook bus.
+
+Hooks:
+  on_request  : recall(query from last user msg) -> inject L0 into a system
+                message (static prefix) + L1 into the last user's tail (dynamic).
+  on_response : optionally write the turn into episodic memory (default off).
+  recall      : provider — other MODs ask the bus for memories, never import us.
+
+Dependency rule: memory sits BELOW persona. The persona MOD declares
+"requires": ["recall"]; it calls bus.recall(query) and the skeleton routes
+that to this provider. MODs never import each other directly.
+
+Mount:
+  from mod import MemoryMod
+  mem = MemoryMod(register_hook=server.register_hook)
+  # then, to let other MODs recall:
+  server.register_recall_provider(mem.recall)
+  # or pass both at mount time:
+  mem = MemoryMod(register_hook=server.register_hook,
+                  register_recall=server.register_recall_provider)
+
+Config (env):
+  MEMORY_DB          sqlite path (default <mod>/.state/memory.sqlite3)
+  MEMORY_L0_BUDGET   L0 char budget (default 1400)
+  MEMORY_L1_BUDGET   L1 char budget (default 1000)
+  MEMORY_TOP_K       max recalled items (default 6)
+  MEMORY_WRITE_BACK  1=write each turn to episodic on response (default 0)
+  MEMORY_INJECT      0=disable context injection (default 1)
+"""
+import os
+
+from store import MemoryStore, CAT_CORE, CAT_EPISODIC, CAT_ARCHIVE
+
+
+def _last_user_text(messages):
+    """Extract the last user message as the recall query (str or multimodal list)."""
+    for m in reversed(messages or []):
+        if isinstance(m, dict) and m.get("role") == "user":
+            c = m.get("content")
+            if isinstance(c, str):
+                return c
+            if isinstance(c, list):
+                return " ".join(
+                    p.get("text", "") for p in c
+                    if isinstance(p, dict) and p.get("type") == "text")
+            return ""
+    return ""
+
+
+class MemoryMod:
+    def __init__(self, register_hook=None, register_recall=None, db_path=None, log=None):
+        self.log = log or (lambda m: None)
+        self.store = MemoryStore(db_path=db_path)
+        self.inject = os.environ.get("MEMORY_INJECT", "1") != "0"
+        self.write_back = os.environ.get("MEMORY_WRITE_BACK", "0") == "1"
+        self.l0_budget = int(os.environ.get("MEMORY_L0_BUDGET", "1400"))
+        self.l1_budget = int(os.environ.get("MEMORY_L1_BUDGET", "1000"))
+        self.top_k = int(os.environ.get("MEMORY_TOP_K", "6"))
+        self.recall_calls = 0
+        self.inject_calls = 0
+        if register_hook:
+            register_hook("on_request", self.on_request)
+            register_hook("on_response", self.on_response)
+        if register_recall:
+            register_recall(self.recall)
+
+    # ---- provider for the bus ----
+    def recall(self, query, top_k=None, budget_chars=None):
+        """Bus provider: return a list of memory fragments for `query`."""
+        self.recall_calls += 1
+        return self.store.recall(
+            query,
+            top_k=top_k or self.top_k,
+            budget_chars=budget_chars or self.l1_budget)
+
+    # ---- hooks ----
+    def on_request(self, payload):
+        """Inject L0 (system) + L1 (last user tail). Non-destructive on failure."""
+        if not self.inject:
+            return payload
+        try:
+            messages = list(payload.get("messages") or [])
+            query = _last_user_text(messages)
+            if not query:
+                return payload
+            self.inject_calls += 1
+            l0, l1 = self.store.context_block_split(
+                query, l1_budget=self.l1_budget,
+                l0_budget=self.l0_budget, top_k=self.top_k)
+            # L0 -> a system message at the front (static across queries).
+            if l0:
+                messages.insert(0, {"role": "system", "content": l0})
+            # L1 -> appended to the LAST user message's tail (dynamic).
+            # Editing the last user (not adding a new message) keeps chat
+            # template shape valid and preserves the system prefix cache.
+            if l1:
+                for i in range(len(messages) - 1, -1, -1):
+                    if messages[i].get("role") == "user":
+                        c = messages[i].get("content")
+                        if isinstance(c, str):
+                            messages[i] = dict(messages[i])
+                            messages[i]["content"] = c + "\n\n" + l1
+                        break
+            payload["messages"] = messages
+        except Exception as e:  # noqa: BLE001
+            self.log("[memory] on_request failed, pass through: %s" % e)
+        return payload
+
+    def on_response(self, payload):
+        """Optional write-back of the last user turn into episodic memory."""
+        if not self.write_back:
+            return
+        try:
+            messages = payload.get("messages") or []
+            user_text = _last_user_text(messages)
+            if not user_text:
+                return
+            self.store.add(
+                user_text[:400], source="chat", category=CAT_EPISODIC,
+                on_near="ref")
+        except Exception as e:  # noqa: BLE001
+            self.log("[memory] on_response failed: %s" % e)
+
+    # ---- direct API (for tools / admin, not via bus) ----
+    def add(self, content, source="chat", category=CAT_EPISODIC, **kw):
+        return self.store.add(content, source=source, category=category, **kw)
+
+    def pin(self, rid):      return self.store.pin(rid)
+    def archive(self, rid):  return self.store.archive(rid)
+    def activate(self, rid): return self.store.activate(rid)
+
+    def status(self):
+        s = self.store.stats()
+        s.update({
+            "inject": self.inject, "write_back": self.write_back,
+            "inject_calls": self.inject_calls, "recall_calls": self.recall_calls,
+        })
+        return s
+
+
+if __name__ == "__main__":
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        providers = []
+        hooks = []
+        mem = MemoryMod(
+            register_hook=lambda n, f: hooks.append((n, f)),
+            register_recall=providers.append,
+            db_path=os.path.join(td, "m.sqlite3"))
+        assert [n for n, _ in hooks] == ["on_request", "on_response"]
+        assert len(providers) == 1
+        mem.add("the user's name is Sam", source="chat", category="core")
+        mem.add("Sam prefers tea over coffee", source="chat")
+        out = mem.on_request({"messages": [{"role": "user", "content": "tea or coffee?"}]})
+        assert any(m.get("role") == "system" and "Sam" in m.get("content", "")
+                   for m in out["messages"]), "L0 should be in system"
+        assert "tea" in out["messages"][-1]["content"], "L1 should be in user tail"
+        hits = providers[0]("tea over coffee")
+        assert hits and "tea" in hits[0]["content"], "recall provider should work"
+        print("hooks:", [n for n, _ in hooks], "| providers:", len(providers))
+        print("status:", mem.status())
+        print("MEMORY MOD SELF-CHECK OK")

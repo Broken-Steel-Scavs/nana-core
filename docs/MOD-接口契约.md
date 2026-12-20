@@ -8,13 +8,22 @@
 
 ## 钩子清单
 
-| 钩子名 | 触发时机 | MOD 可做什么 | 返回 |
-|---|---|---|---|
-| `on_request` | 请求进入分发前 | 改写 system / user、注入上下文 | 修改后的 messages |
-| `on_first_token` | SSE 首 chunk | 记录状态、触发副作用（闸门用此信号） | 无 |
-| `on_response` | 响应完成 | 记忆写回、情绪采样、审计 | 无 |
-| `recall` | MOD 请求记忆 | 按 query 召回 L0/L1/episodic | 记忆片段列表 |
-| `mood_tick` | 定时（如 120s） | 情绪漂移、激素派生 | 状态快照 |
+### 钩子（hook）：按序改写 / 通知
+
+| 钩子名 | 触发时机 | MOD 可做什么 | 返回 | 骨架状态 |
+|---|---|---|---|---|
+| `on_request` | 请求进入分发前 | 改写 system / user、注入上下文 | 修改后的 messages | 已实现 |
+| `on_first_token` | SSE 首 chunk | 记录状态、触发副作用（闸门用此信号） | 无 | 已实现 |
+| `on_response` | 响应完成 | 记忆写回、情绪采样、审计 | 无 | 已实现 |
+| `mood_tick` | 定时（如 120s） | 情绪漂移、激素派生 | 状态快照 | 已实现总线，定时由 MOD 自管 |
+
+### 服务（service）：能力提供 / 查询
+
+| 服务名 | 提供方 | 调用方 | 骨架 API | 返回 | 骨架状态 |
+|---|---|---|---|---|---|
+| `recall` | 记忆 MOD | 人格 / 常驻思考 MOD | `register_service("recall", fn)` / `bus_recall(query, ...)` | 记忆片段列表 | 已实现 |
+
+`recall` 不是"按序链式"钩子，而是"多 provider 聚合"服务：所有 provider 的命中合并返回；无 provider 时返回 `[]`，骨架零记忆也能推理。MOD 之间不直接 import，调用方只经骨架 `bus_recall()`。
 
 ## 挂载方式
 
@@ -43,6 +52,21 @@
 - **激素系统**：纯计算零 token，12 维情绪 → 6 激素 → PAD + 11 模式。
 - **情绪脑**：闲聊/情绪打分走免费本地脑，降级原生用本地模型，不烧在线 token。
 - **脑髓 C**：只判"要不要干活"，接到开关，不产生内容、不碰工具。
+
+## 记忆 MOD（`mods/memory/`）
+
+分层记忆，作为 `recall` 服务 provider。依赖方向在人格 MOD 之下——人格与常驻思考都吃它的召回。
+
+```
+L0 core     常驻 → 注入 system（静态前缀，缓存稳定）
+L1 episodic 话题召回 → 注入最后一条 user 末尾（动态尾，不污染前缀）
+L2 archive  归档 → 不注入，留盘
+```
+
+- 检索：bigram 倒排 + BM25（中文两字词友好，不用 FTS5 trigram）；SHA256 精确 + Jaccard 近似去重。
+- 注入遵循"静态段进 system / 动态段进 user 尾"——随 query 变的内容绝不进 system，否则前缀缓存全废。
+- 挂载：`MemoryMod(register_hook=server.register_hook, register_recall=server.register_recall_provider)`。
+- 零真实数据，运行时库落 `.state/`（gitignore）。
 
 ## 常驻思考 MOD（`mods/persistent-thinking/`）
 

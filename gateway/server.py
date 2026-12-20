@@ -6,7 +6,8 @@ r"""nana-core 网关主入口 —— 零人格的 OpenAI 兼容推理代理。
   2. 走分发器选后端（单卡/多卡），持首 token 闸门。
   3. SSE 流式透传上游，检测首 chunk 时释放闸门令牌。
   4. /health 暴露分发器、队列、闸门状态。
-  5. 钩子总线：MOD 在 on_request / on_first_token / on_response 挂载。
+  5. 钩子总线：MOD 在 on_request / on_first_token / on_response / mood_tick 挂载。
+  6. 服务总线：MOD 通过 register_service 提供 recall 等能力，其它 MOD 经 bus_recall 中转。
 
 不含任何人格、记忆、情绪数据 —— 那些是 MOD 的事。
 
@@ -48,13 +49,29 @@ GATE = PrefillGate(high_name=BACKENDS[0]["name"], enabled=GATE_ENABLED) if len(B
 QUEUE = InferenceQueue()
 
 # 钩子总线：MOD 注册进来，骨架只管按序调用
-HOOKS = {"on_request": [], "on_first_token": [], "on_response": []}
+HOOKS = {
+    "on_request": [], "on_first_token": [], "on_response": [], "mood_tick": [],
+}
+
+# 服务总线：MOD 提供能力（如 recall），其它 MOD 通过骨架中转获取，互不 import。
+SERVICES = {"recall": []}
 
 
 def register_hook(name, fn):
     """MOD 调用此函数挂载钩子。fn 签名随钩子不同，见 docs/MOD-接口契约.md。"""
     if name in HOOKS:
         HOOKS[name].append(fn)
+
+
+def register_service(name, fn):
+    """MOD 注册一个可被其它 MOD 通过骨架调用的服务（如 recall）。"""
+    if name in SERVICES:
+        SERVICES[name].append(fn)
+
+
+# 兼容别名：记忆 MOD 用 register_recall_provider 语义更直观
+def register_recall_provider(fn):
+    register_service("recall", fn)
 
 
 def run_hook(name, *args, **kwargs):
@@ -66,6 +83,22 @@ def run_hook(name, *args, **kwargs):
                 out = r
         except Exception as e:
             sys.stderr.write("[hook %s] %s: %s\n" % (name, fn, e))
+    return out
+
+
+def bus_recall(query, top_k=6, budget_chars=1000, aggregate="merge"):
+    """MOD 向总线喊召回：所有 provider 的片段合并返回，provider 之间互不 import。
+
+    没有任何 provider 时返回 [] —— 骨架零人格、零记忆，缺 MOD 不影响推理。
+    """
+    out = []
+    for fn in SERVICES.get("recall", []):
+        try:
+            r = fn(query, top_k=top_k, budget_chars=budget_chars)
+            if r:
+                out.extend(r if isinstance(r, list) else [r])
+        except Exception as e:
+            sys.stderr.write("[service recall] %s: %s\n" % (fn, e))
     return out
 
 
@@ -90,6 +123,8 @@ class Handler(BaseHTTPRequestHandler):
                 "queue": QUEUE.stats(),
                 "dispatch": DISPATCHER.stats(),
                 "gate": GATE.stats() if GATE else {"enabled": False, "reason": "single-backend"},
+                "hooks": {k: len(v) for k, v in HOOKS.items()},
+                "services": {k: len(v) for k, v in SERVICES.items()},
             })
         elif self.path.rstrip("/") == "/v1/models":
             self._json(200, {"object": "list", "data": [{"id": MODEL, "object": "model"}]})

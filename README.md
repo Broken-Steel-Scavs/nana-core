@@ -70,6 +70,7 @@ nana-core/
 ├── dispatch/         # 分发器：亲和、队列、首 token 闸门
 ├── mods/             # 可选 MOD（接口契约，实现另放）
 │   ├── persona/      # 人格 MOD（已实现）：12 情欲状态机 + 激素派生 + 情绪脑 + 脑髓 C
+│   ├── memory/       # 记忆 MOD（已实现）：L0/L1/L2 分层 + BM25 召回 + recall 服务
 │   └── persistent-thinking/  # 常驻思考 MOD（占位）
 ├── assets/           # 演示素材（pelican_bicycle.mp4）
 ├── examples/         # 零依赖演示：mock_backend.py + demo.py（一键跑通全链路）
@@ -81,11 +82,12 @@ nana-core/
 
 ## MOD 接口契约
 
-骨架通过钩子总线与 MOD 交互，MOD 之间不直接 import，依赖由骨架中转。详见 `docs/MOD-接口契约.md`。
+骨架通过钩子总线与 MOD 交互，MOD 之间不直接 import，依赖由骨架中转。钩子（`on_request`/`on_first_token`/`on_response`/`mood_tick`）负责"按序改写/通知"；服务总线（`register_service` / `bus_recall`）负责"能力提供与查询"——记忆 MOD 提供 `recall`，人格/常驻思考 MOD 经骨架读取。详见 `docs/MOD-接口契约.md`。
 
 ### 已实现 MOD
 
 - **人格 MOD**（`mods/persona/`）：七情五欲 12 维状态机 → 6 激素 → PAD/复合模式 → 情绪脑 → 脑髓 C。零角色数据，纯 stdlib。默认情绪脑走本地网关（零 key），**建议配一个免费在线源**（如智谱 GLM-4-Flash）以降低延迟、不占逻辑脑推理槽。详见 `mods/persona/README.md`。
+- **记忆 MOD**（`mods/memory/`）：L0 常驻（进 system 静态前缀）+ L1 话题召回（进 user 动态尾）+ L2 归档；SQLite + bigram 倒排 + BM25，零真实数据。作为 `recall` 服务 provider，人格/常驻思考 MOD 经骨架 `bus_recall()` 中转读取，互不 import。详见 `mods/memory/README.md`。
 - **常驻思考 MOD**（`mods/persistent-thinking/`）：接口契约占位，实现待续。
 
 ## 快速开始
@@ -99,6 +101,8 @@ python examples/demo.py
 你会看到两路请求分别落到不同后端，第二路的首 token 被闸门延后（等第一路 prefill 结束才放行）——这就是多卡调度的核心机制，不用真卡也能验证。
 
 想看人格 MOD 怎么随对话演化 12 情欲状态：`python examples/demo_persona.py`（正面/负面两句，打印 joy/affection/yearning/sorrow 的变化）。
+
+想看记忆 MOD 的 L0/L1 分层注入与召回中转：`python examples/demo_memory.py`（预置几条记忆，打印注入到 system 的 L0、追加到 user 的 L1，以及经骨架 `bus_recall()` 的命中）。
 
 ### 接真实后端（llama.cpp / vLLM 等 OpenAI 兼容服务）
 

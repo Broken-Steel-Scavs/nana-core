@@ -70,6 +70,7 @@ nana-core/
 ├── dispatch/         # dispatcher: affinity, queue, first-token gate
 ├── mods/             # optional MODs (interface contract; implementations separate)
 │   ├── persona/      # persona MOD (implemented): 12-drive state machine + hormones + emotion brain + brain-marrow C
+│   ├── memory/       # memory MOD (implemented): L0/L1/L2 layering + BM25 recall + recall service
 │   └── persistent-thinking/  # persistent-thinking MOD (placeholder)
 ├── assets/           # demo media (pelican_bicycle.mp4)
 ├── examples/         # zero-dependency demo: mock_backend.py + demo.py
@@ -81,11 +82,12 @@ nana-core/
 
 ## MOD Interface Contract
 
-The skeleton talks to MODs through a hook bus; MODs never import each other, all dependencies are routed through the skeleton. See `docs/MOD-接口契约.md` (Chinese).
+The skeleton talks to MODs through a hook bus; MODs never import each other, all dependencies are routed through the skeleton. Hooks (`on_request`/`on_first_token`/`on_response`/`mood_tick`) handle ordered rewrite/notify; the service bus (`register_service` / `bus_recall`) handles capability provision and queries — the Memory MOD provides `recall`, consumed by persona / persistent-thinking MODs through the skeleton. See `docs/MOD-接口契约.md` (Chinese).
 
 ### Implemented MODs
 
 - **Persona MOD** (`mods/persona/`): 12-drive state machine (7 emotions + 5 desires) → 6 hormones → PAD/compound modes → emotion brain → brain-marrow C. Zero persona data, pure stdlib. The emotion brain defaults to the local gateway (no key); **a free cloud source is recommended** (e.g. Zhipu GLM-4-Flash) to cut latency and avoid occupying the logic brain's inference slot. See `mods/persona/README.md`.
+- **Memory MOD** (`mods/memory/`): L0 always-on (injected into system prefix) + L1 topic recall (injected into the user tail) + L2 archive; SQLite + bigram inverted index + BM25, zero real data. Acts as the `recall` service provider — persona / persistent-thinking MODs read via the skeleton's `bus_recall()`, never import directly. See `mods/memory/README.md`.
 - **Persistent-thinking MOD** (`mods/persistent-thinking/`): interface contract placeholder, implementation pending.
 
 ## Quick Start
@@ -99,6 +101,8 @@ python examples/demo.py
 You'll see two requests land on different backends, with the second one's first token delayed by the gate (released only after the first finishes prefill) — the core of multi-GPU scheduling, verifiable without real cards.
 
 To see the Persona MOD evolve its 12 drives through conversation: `python examples/demo_persona.py` (a positive and a negative message, printing how joy/affection/yearning/sorrow change).
+
+To see the Memory MOD's L0/L1 injection and recall routing: `python examples/demo_memory.py` (seeds a few memories, prints L0 injected into system, L1 appended to user, and hits via `bus_recall()`).
 
 ### Wire up real backends (llama.cpp / vLLM / any OpenAI-compatible service)
 

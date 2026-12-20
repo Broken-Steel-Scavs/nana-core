@@ -1,0 +1,17 @@
+{
+  "name": "memory",
+  "version": "0.1.0",
+  "description": "Layered memory MOD: L0 core (pinned, always-on) + L1 episodic (BM25 topic recall) + L2 archive. SQLite + bigram inverted index, pure stdlib. Provides the 'recall' bus service.",
+  "hooks": ["on_request", "on_response"],
+  "provides": ["recall"],
+  "requires": [],
+  "entry": "mod.py",
+  "config": {
+    "MEMORY_DB": "sqlite path (default <mod>/.state/memory.sqlite3, gitignored)",
+    "MEMORY_L0_BUDGET": "L0 core char budget (default 1400)",
+    "MEMORY_L1_BUDGET": "L1 recall char budget (default 1000)",
+    "MEMORY_TOP_K": "max recalled items (default 6)",
+    "MEMORY_WRITE_BACK": "1=write each turn to episodic (default 0)",
+    "MEMORY_INJECT": "0=disable context injection (default 1)"
+  }
+}
