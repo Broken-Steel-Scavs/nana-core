@@ -69,8 +69,8 @@ nana-core/
 ├── gateway/          # skeleton: server, context budget, SSE continuation, queue
 ├── dispatch/         # dispatcher: affinity, queue, first-token gate
 ├── mods/             # optional MODs (interface contract; implementations separate)
-│   ├── persona/      # persona MOD: hormones + 12 drives + emotion brain + brain-marrow C
-│   └── persistent-thinking/  # persistent-thinking MOD
+│   ├── persona/      # persona MOD (implemented): 12-drive state machine + hormones + emotion brain + brain-marrow C
+│   └── persistent-thinking/  # persistent-thinking MOD (placeholder)
 ├── assets/           # demo media (pelican_bicycle.mp4)
 ├── examples/         # zero-dependency demo: mock_backend.py + demo.py
 ├── docs/             # war stories & contracts
@@ -83,6 +83,11 @@ nana-core/
 
 The skeleton talks to MODs through a hook bus; MODs never import each other, all dependencies are routed through the skeleton. See `docs/MOD-接口契约.md` (Chinese).
 
+### Implemented MODs
+
+- **Persona MOD** (`mods/persona/`): 12-drive state machine (7 emotions + 5 desires) → 6 hormones → PAD/compound modes → emotion brain → brain-marrow C. Zero persona data, pure stdlib. The emotion brain defaults to the local gateway (no key); **a free cloud source is recommended** (e.g. Zhipu GLM-4-Flash) to cut latency and avoid occupying the logic brain's inference slot. See `mods/persona/README.md`.
+- **Persistent-thinking MOD** (`mods/persistent-thinking/`): interface contract placeholder, implementation pending.
+
 ## Quick Start
 
 **Zero dependencies, no GPU — one command runs the whole chain** (spins up 2 mock backends + gateway + concurrent requests, then cleans up):
@@ -92,6 +97,8 @@ python examples/demo.py
 ```
 
 You'll see two requests land on different backends, with the second one's first token delayed by the gate (released only after the first finishes prefill) — the core of multi-GPU scheduling, verifiable without real cards.
+
+To see the Persona MOD evolve its 12 drives through conversation: `python examples/demo_persona.py` (a positive and a negative message, printing how joy/affection/yearning/sorrow change).
 
 ### Wire up real backends (llama.cpp / vLLM / any OpenAI-compatible service)
 

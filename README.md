@@ -69,8 +69,8 @@ nana-core/
 ├── gateway/          # 骨架：网关主入口、上下文预算、SSE 续写、看门狗
 ├── dispatch/         # 分发器：亲和、队列、首 token 闸门
 ├── mods/             # 可选 MOD（接口契约，实现另放）
-│   ├── persona/      # 人格 MOD：激素 + 12 情欲 + 情绪脑 + 脑髓 C
-│   └── persistent-thinking/  # 常驻思考 MOD
+│   ├── persona/      # 人格 MOD（已实现）：12 情欲状态机 + 激素派生 + 情绪脑 + 脑髓 C
+│   └── persistent-thinking/  # 常驻思考 MOD（占位）
 ├── assets/           # 演示素材（pelican_bicycle.mp4）
 ├── examples/         # 零依赖演示：mock_backend.py + demo.py（一键跑通全链路）
 ├── docs/             # 实战文档
@@ -83,6 +83,11 @@ nana-core/
 
 骨架通过钩子总线与 MOD 交互，MOD 之间不直接 import，依赖由骨架中转。详见 `docs/MOD-接口契约.md`。
 
+### 已实现 MOD
+
+- **人格 MOD**（`mods/persona/`）：七情五欲 12 维状态机 → 6 激素 → PAD/复合模式 → 情绪脑 → 脑髓 C。零角色数据，纯 stdlib。默认情绪脑走本地网关（零 key），**建议配一个免费在线源**（如智谱 GLM-4-Flash）以降低延迟、不占逻辑脑推理槽。详见 `mods/persona/README.md`。
+- **常驻思考 MOD**（`mods/persistent-thinking/`）：接口契约占位，实现待续。
+
 ## 快速开始
 
 **零依赖、无需 GPU —— 一条命令跑通全链路**（自动起 2 个假后端 + 网关 + 发并发请求，看完自动清理）：
@@ -92,6 +97,8 @@ python examples/demo.py
 ```
 
 你会看到两路请求分别落到不同后端，第二路的首 token 被闸门延后（等第一路 prefill 结束才放行）——这就是多卡调度的核心机制，不用真卡也能验证。
+
+想看人格 MOD 怎么随对话演化 12 情欲状态：`python examples/demo_persona.py`（正面/负面两句，打印 joy/affection/yearning/sorrow 的变化）。
 
 ### 接真实后端（llama.cpp / vLLM 等 OpenAI 兼容服务）
 

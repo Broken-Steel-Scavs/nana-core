@@ -1,0 +1,15 @@
+{
+  "name": "persona",
+  "version": "0.1.0",
+  "description": "Persona MOD: emotion field (12 drives -> 6 hormones -> PAD), emotion brain, brain-marrow C (tool-intent classifier). Zero persona data bundled.",
+  "hooks": ["on_request", "on_response", "mood_tick"],
+  "requires": ["recall"],
+  "entry": "mod.py",
+  "config": {
+    "PERSONA_BRAIN_URL": "http://127.0.0.1:8090/v1 (local gateway, default fallback)",
+    "PERSONA_BRAIN_MODEL": "local (default); e.g. glm-4-flash-250414 for free Zhipu source",
+    "PERSONA_BRAIN_KEY": "optional API key; empty = local/unauthenticated",
+    "PERSONA_MOOD_FIELD": "1=on, 0=off",
+    "PERSONA_DRIFT": "1=on, 0=off"
+  }
+}

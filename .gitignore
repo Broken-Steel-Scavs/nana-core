@@ -40,6 +40,11 @@ __pycache__/
 *.pyc
 *.pyo
 
+# ===== MOD 运行时状态（人格/常驻思考写盘，不进仓库）=====
+.state/
+*.state.json
+drives.json
+
 # ===== WorkBuddy / 编辑器元数据 =====
 *.miora
 
