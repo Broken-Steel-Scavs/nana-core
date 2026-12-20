@@ -8,16 +8,23 @@ r"""nana-core 网关主入口 —— 零人格的 OpenAI 兼容推理代理。
   4. /health 暴露分发器、队列、闸门状态。
   5. 钩子总线：MOD 在 on_request / on_first_token / on_response / mood_tick 挂载。
   6. 服务总线：MOD 通过 register_service 提供 recall 等能力，其它 MOD 经 bus_recall 中转。
+  7. AI 控制面：/capabilities + /tools + /invoke，让 AI 助手能自动发现并调用所有能力。
 
 不含任何人格、记忆、情绪数据 —— 那些是 MOD 的事。
 
 启动：
-  python -m gateway.server
+  python -m gateway.server          # 裸骨架（零 MOD）
+  python bootstrap.py               # 一键装配所有 MOD（推荐给新手/AI 助手）
 环境变量：
   CORE_PORT        监听端口（默认 8090）
   CORE_BACKENDS    后端列表 JSON，形如 [{"name":"b0","url":"http://127.0.0.1:8080/v1"}]
   CORE_MODEL       模型 id（默认 local）
   CORE_PREFILL_GATE 首 token 闸门开关（默认 1，设 0 关）
+
+AI 控制面（面向"小白 + 差设备 + 靠 AI 助手找开源"的场景）：
+  GET  /capabilities  -> 这是什么、装了哪些 MOD、每个工具干什么（AI 一读就懂）
+  GET  /tools         -> OpenAI function calling 格式的工具数组，直接塞进 tools= 参数
+  POST /invoke        -> {"tool":"memory.add","arguments":{...}} 统一调用入口
 """
 import json
 import os
@@ -55,6 +62,33 @@ HOOKS = {
 
 # 服务总线：MOD 提供能力（如 recall），其它 MOD 通过骨架中转获取，互不 import。
 SERVICES = {"recall": []}
+
+# AI 控制面注册表：让 AI 助手能自动发现（/capabilities /tools）并调用（/invoke）所有能力。
+# MODS:   mod_name -> {version, summary, provides, ...}   （挂载时登记）
+# TOOLS:  tool_name -> {"schema": {...}, "handler": fn, "mod": mod_name}
+MODS = {}
+TOOLS = {}
+
+
+def register_mod(name, **meta):
+    """MOD 挂载时登记自身元信息（版本/简介/provides）。重复登记以最后一次为准。"""
+    MODS[name] = dict(meta)
+
+
+def register_tool(name, schema, handler, mod=None):
+    """登记一个 AI 可调用的工具。
+
+    name   : 全局唯一工具名，建议 'mod.action'（如 memory.add）
+    schema : OpenAI function 定义，形如
+             {"name":"memory.add","description":"...","parameters":{...}}
+             —— 若省略 name/description，骨架用 name 补齐。
+    handler: 可调用对象，接收 **arguments，返回任意可 JSON 序列化结果。
+    """
+    s = dict(schema or {})
+    s.setdefault("name", name)
+    s.setdefault("description", "")
+    s.setdefault("parameters", {"type": "object", "properties": {}})
+    TOOLS[name] = {"schema": s, "handler": handler, "mod": mod}
 
 
 def register_hook(name, fn):
@@ -102,6 +136,68 @@ def bus_recall(query, top_k=6, budget_chars=1000, aggregate="merge"):
     return out
 
 
+def capabilities_doc():
+    """AI 一读就懂的能力全景：这是什么、装了哪些 MOD、有哪些工具、怎么调。"""
+    return {
+        "project": "nana-core",
+        "what": "OpenAI-compatible inference gateway skeleton with pluggable MODs. "
+                "Single/multi GPU via session-affinity dispatch + first-token gate.",
+        "who": "Beginners with low-end hardware, driven by an AI assistant that "
+               "finds this repo on Git and calls these endpoints for them.",
+        "start": "python bootstrap.py  (spins up gateway + all MODs + mock backends for demo)",
+        "mods": {k: v for k, v in MODS.items()},
+        "tools": [
+            {"name": n, "description": t["schema"].get("description", ""),
+             "mod": t["mod"], "parameters": t["schema"].get("parameters")}
+            for n, t in sorted(TOOLS.items())
+        ],
+        "endpoints": {
+            "GET  /capabilities": "this document",
+            "GET  /tools": "OpenAI function-calling tool array (pass directly to tools=)",
+            "POST /invoke": '{"tool":"<name>","arguments":{...}} -> {"ok":bool,"result":...}',
+            "GET  /health": "queue / dispatch / gate / hooks / services / tools status",
+            "POST /v1/chat/completions": "standard OpenAI chat (MOD hooks applied)",
+        },
+    }
+
+
+def tools_doc():
+    """OpenAI function calling 格式——可直接塞进聊天请求的 tools 参数。"""
+    return [
+        {"type": "function", "function": {
+            "name": t["schema"]["name"],
+            "description": t["schema"].get("description", ""),
+            "parameters": t["schema"].get("parameters",
+                                          {"type": "object", "properties": {}}),
+        }}
+        for _, t in sorted(TOOLS.items())
+    ]
+
+
+def invoke_tool(name, arguments=None):
+    """统一调用入口：按工具名路由到 handler。异常隔离，永不 500。"""
+    arguments = arguments or {}
+    t = TOOLS.get(name)
+    if t is None:
+        return {"ok": False, "error": "unknown tool: %s" % name,
+                "hint": "GET /capabilities for available tools"}
+    if not isinstance(arguments, dict):
+        return {"ok": False, "error": "arguments must be a JSON object"}
+    try:
+        result = t["handler"](**arguments)
+    except TypeError as e:
+        return {"ok": False, "tool": name, "error": "bad arguments: %s" % e,
+                "parameters": t["schema"].get("parameters")}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "tool": name, "error": "%s: %s" % (type(e).__name__, e)}
+    # 兜底：不可 JSON 序列化就字符串化，保证 /invoke 永远返回合法 JSON
+    try:
+        json.dumps(result, ensure_ascii=False)
+    except Exception:  # noqa: BLE001
+        result = str(result)
+    return {"ok": True, "tool": name, "result": result}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("[core] " + (fmt % args) + "\n")
@@ -125,21 +221,34 @@ class Handler(BaseHTTPRequestHandler):
                 "gate": GATE.stats() if GATE else {"enabled": False, "reason": "single-backend"},
                 "hooks": {k: len(v) for k, v in HOOKS.items()},
                 "services": {k: len(v) for k, v in SERVICES.items()},
+                "tools": len(TOOLS),
+                "mods": len(MODS),
             })
+        elif self.path.rstrip("/") == "/capabilities":
+            self._json(200, capabilities_doc())
+        elif self.path.rstrip("/") == "/tools":
+            self._json(200, tools_doc())
         elif self.path.rstrip("/") == "/v1/models":
             self._json(200, {"object": "list", "data": [{"id": MODEL, "object": "model"}]})
         else:
             self._json(404, {"error": "not found"})
 
     def do_POST(self):
-        if not self.path.startswith("/v1/chat/completions"):
-            self._json(404, {"error": "not found"})
-            return
+        path = self.path.split("?", 1)[0].rstrip("/")
         try:
             n = int(self.headers.get("Content-Length", "0"))
             payload = json.loads(self.rfile.read(n) or b"{}")
         except Exception as e:
             self._json(400, {"error": "bad json: %s" % e})
+            return
+
+        # AI 控制面：统一工具调用入口（与推理完全隔离，永不排队）
+        if path == "/invoke":
+            self._json(200, invoke_tool(payload.get("tool"), payload.get("arguments")))
+            return
+
+        if not path.startswith("/v1/chat/completions"):
+            self._json(404, {"error": "not found"})
             return
 
         # 钩子：on_request（MOD 可改写 messages / 注入上下文）

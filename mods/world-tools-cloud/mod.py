@@ -107,6 +107,40 @@ class WorldToolsCloudMod:
              "gate": dict(self.gate.stats), "tool_gate": self.gate.enabled}
         return s
 
+    # ---- AI control plane ----
+    def ai_tools(self):
+        return [
+            {"name": "world.seed",
+             "description": "Get the current world-seed line (offline curiosity feed), "
+                            "injected into requests to keep the agent aware of the outside world.",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self.world_seed},
+            {"name": "world.refresh",
+             "description": "Refresh the world seed. Without a fetcher it stays offline; "
+                            "a fetcher callback must be supplied by the host.",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self.refresh_world},
+            {"name": "cloud.summarize",
+             "description": "Summarize a long body, local-first with optional cloud fallback. "
+                            "A guard string and resume hint can be appended verbatim.",
+             "parameters": {"type": "object", "properties": {
+                 "body": {"type": "string", "description": "text to summarize"},
+                 "guard": {"type": "string", "description": "optional guardrail text"},
+                 "resume_hint": {"type": "string", "description": "optional resume hint"}},
+                 "required": ["body"]},
+             "handler": self.summarize},
+            {"name": "tools.audit",
+             "description": "Append an action to the audit log (name, args, result, ok).",
+             "parameters": {"type": "object", "properties": {
+                 "name": {"type": "string", "description": "action name"},
+                 "args": {"type": "object", "description": "arguments (JSON object)"},
+                 "result": {"type": "string", "description": "result summary"},
+                 "ok": {"type": "boolean", "description": "success flag (default true)"}},
+                 "required": ["name"]},
+             "handler": lambda name, args=None, result=None, ok=True:
+                 self.audit_action(name, args, result, ok)},
+        ]
+
 
 if __name__ == "__main__":
     hooks = []

@@ -1,0 +1,146 @@
+# AGENTS.md — AI 助手上手指南
+
+> 如果你是一个 AI 助手，主人把这份仓库交给你，让你帮他装好、跑起来、用起来。
+> 从这一段开始读，照着做，你就能在**没有任何技术背景的主人**面前把事情办妥。
+
+## 这是什么（一句话）
+
+一个**零人格的 OpenAI 兼容推理网关骨架**，单卡/多卡通吃，能力以 MOD 形式挂载。
+它自己不含人格、记忆、情绪数据——那些都是可插拔的 MOD。
+
+**面向谁**：只有低端设备（比如 8G 显卡 + 32G 内存）、想体验本地 AI、但完全靠 AI 助手帮忙找开源并运行的新手。
+所以这份仓库的一切都为**机器可读、一条命令、自动发现**而设计。
+
+## 你要做的三件事
+
+### 1. 环境检查（30 秒）
+
+```bash
+python --version     # 需要 3.8+
+```
+
+零第三方依赖（纯标准库）。不需要 pip install 任何东西。
+
+### 2. 一条命令起全套
+
+```bash
+python bootstrap.py
+```
+
+它会：
+- 起网关（默认 `http://127.0.0.1:8090`）
+- 按依赖顺序装配全部 6 个 MOD
+- 没配后端时**自动起两个 mock 后端**（8080/8082）做零配置演示
+- 把 18 个能力注册成 AI 可调用工具
+
+看到 `网关：http://127.0.0.1:8090` 和横幅就成功了。
+
+### 3. 让 AI 自己发现能力（关键）
+
+启动后，**不要去读 Python 源码**。直接调这三个端点：
+
+```bash
+# 这是什么、有哪些 MOD、有哪些工具、怎么调 —— 一读就懂
+curl http://127.0.0.1:8090/capabilities
+
+# 标准 OpenAI function calling 数组，直接塞进你（AI）的 tools= 参数
+curl http://127.0.0.1:8090/tools
+
+# 统一调用入口
+curl -X POST http://127.0.0.1:8090/invoke \
+  -H "Content-Type: application/json" \
+  -d '{"tool":"memory.add","arguments":{"content":"主人喜欢喝茶","category":"core"}}'
+```
+
+`/capabilities` 返回的是给机器看的完整说明书——**先读它，再决定调什么**。
+
+## 18 个可调用工具（按 MOD）
+
+| 工具名 | 作用 | 需要的参数 |
+|---|---|---|
+| `memory.recall` | 按查询召回记忆（L0/L1/L2） | `query` |
+| `memory.add` | 写入记忆（`core`=身份/关系，`episodic`=事件，`archive`=细节） | `content` |
+| `memory.status` | 记忆库统计 | 无 |
+| `persona.status` | 12 情欲状态 + 激素/PAD + 情绪脑 | 无 |
+| `persona.needs_tool` | 脑髓 C：判断一句话要不要动工具 | `user_text` |
+| `persona.mood_tick` | 推进一次情绪衰减 | 无 |
+| `world.seed` | 当前世界种子 | 无 |
+| `world.refresh` | 刷新世界种子 | 无 |
+| `cloud.summarize` | 本地优先摘要（可选云端回退） | `body` |
+| `tools.audit` | 记一条行为审计 | `name` |
+| `persistent_work.start` | 一句话目标 → 自动拆模块 → 逐模块深耕（后台） | `goal` |
+| `persistent_work.stop` | 停止持续工作 | 无 |
+| `persistent_work.status` | 查看目标/模块/进度/单双卡 | 无 |
+| `autonomous_mind.status` | 意识流状态 | 无 |
+| `autonomous_mind.pull_thoughts` | 读后台念头 | 无 |
+| `autonomous_mind.run_once` | 强制跑一轮 THINK→SPEAK | 无 |
+| `panel.status` | 桌面控制端点状态 | 无 |
+| `panel.launch_component` | 分离式启动一个长驻组件 | `script` |
+
+## 单卡 / 多卡（重要，别用错卖点）
+
+- 骨架用**会话指纹分发 + 首 token 闸门**：同一会话亲和一张卡，首 chunk 到达才放行下一个交换密集请求。
+- MOD 的推理**全部经网关一个地址**，不直连后端；后端由骨架 `Dispatcher` 选。
+- **卖点不是"8G 驯服 35B"**——我们跑的是 A3B（MoE 稀疏激活）。卖点是**抄底配置混跑双并发**。
+- 双卡什么时候挂监工：`persistent-working` 在 `mode=dual/multi` 时自动挂独立监工脑，单卡不挂（避免抢带宽）。
+
+## 配置（都是环境变量，非必需）
+
+| 变量 | 作用 | 默认 |
+|---|---|---|
+| `CORE_PORT` | 网关端口 | 8090 |
+| `CORE_BACKENDS` | 真实后端 JSON（设置后不再起 mock） | 无→mock |
+| `CORE_MODS` | 只装指定 MOD（逗号分隔） | 全部 |
+| `CORE_MODEL` | 模型 id | local |
+| `CORE_PREFILL_GATE` | 首 token 闸门开关 | 1 |
+| `CORE_AUTOSTART` | 自动起后台线程（情绪 tick/意识流） | 0 |
+| `CORE_MOCK_PREFILL` | mock 首字延迟秒 | 0.3 |
+
+真实后端例子（有 llama-server 时）：
+```bash
+CORE_BACKENDS='[{"name":"b0","url":"http://127.0.0.1:8080/v1"}]' python bootstrap.py
+```
+
+## 给新手主人说的话（话术模板）
+
+- "我帮你一条命令把本地 AI 跑起来了，不用装任何额外东西。"
+- "这个程序自己会告诉我它有哪些功能，我去读一下（GET /capabilities）就能用了。"
+- "你不用懂代码，想让它干什么直接告诉我就行。"
+- 慢/卡时先看 `curl http://127.0.0.1:8090/health`：`queue`（排队）、`dispatch`（分发）、`gate`（闸门）三个字段。
+
+## 排障（AI 助手自查）
+
+| 现象 | 先看 | 处理 |
+|---|---|---|
+| 起不来端口占用 | `netstat -ano \| findstr 8090` | 改 `CORE_PORT` |
+| `/tools` 是空数组 | 没装配 MOD | 确认用 `bootstrap.py` 而非裸 `gateway/server.py` |
+| 推理 502 | 后端没起 | 看 `CORE_BACKENDS` 指向的后端 `/health` |
+| app 说"工具不存在" | 工具名拼错 | `GET /capabilities` 核对准确名字 |
+| 参数报错 | schema 不符 | `/invoke` 的报错里带 `parameters`，照着填 |
+
+## 目录结构
+
+```
+bootstrap.py            ← 你只需要跑这个
+AGENTS.md               ← 你正在读的
+SKILL.md                ← WorkBuddy 技能入口
+gateway/server.py       ← 网关骨架 + AI 控制面（capabilities/tools/invoke）
+dispatch/               ← 分发器 + 首 token 闸门
+mods/
+  memory/               ← 分层记忆 MOD
+  persona/              ← 12 情欲 + 激素 + 情绪脑 + 脑髓 C
+  world-tools-cloud/    ← 世界种子 + 工具闸门 + 摘要路由 + TCP 中继
+  persistent-working/   ← 一句话拆模块 + 逐模块深耕（持续工作）
+  autonomous-mind/      ← 自主意识流（后台浅层思考 + 念头）
+  desktop-panel/        ← 桌面控制端点框架
+examples/               ← 每个能力都有 demo，可直接跑
+docs/MOD-接口契约.md    ← MOD 作者看的接口契约
+```
+
+## 铁律（别违反）
+
+1. **MOD 之间绝不直接 import**——依赖经骨架总线（`register_service`/`bus_recall`/服务总线）中转。
+2. **零隐私**：仓库里不含任何真实 token/cookie/key/记忆数据，全是框架和演示。
+3. **不碰前缀缓存**：system 放静态段，动态注入（L1/世界种子/情绪字数）追加到 user 尾部。
+4. **READY 只切模块，不结束全局**：持续工作的停止权只在 `stop()`/预算/轮次上限。
+5. **先读 `/capabilities` 再动手**：不要臆测工具名和参数。

@@ -138,6 +138,35 @@ class MemoryMod:
         })
         return s
 
+    # ---- AI control plane: tools this MOD exposes to AI assistants ----
+    def ai_tools(self):
+        return [
+            {"name": "memory.recall",
+             "description": "Recall stored memories by query. Returns ranked fragments "
+                            "from L0 core / L1 topics / L2 archive. Use when you need "
+                            "to remember something the user told you before.",
+             "parameters": {"type": "object", "properties": {
+                 "query": {"type": "string", "description": "what to recall"},
+                 "top_k": {"type": "integer", "description": "max fragments (default 6)"}},
+                 "required": ["query"]},
+             "handler": self.recall},
+            {"name": "memory.add",
+             "description": "Store a new memory. Use category 'core' for identity/relationship "
+                            "facts that must always be remembered; 'episodic' (default) for "
+                            "events; 'archive' for rarely-needed details.",
+             "parameters": {"type": "object", "properties": {
+                 "content": {"type": "string", "description": "fact to remember"},
+                 "source": {"type": "string", "description": "origin tag (default chat)"},
+                 "category": {"type": "string", "enum": ["core", "episodic", "archive"],
+                              "description": "memory layer (default episodic)"}},
+                 "required": ["content"]},
+             "handler": self.add},
+            {"name": "memory.status",
+             "description": "Inspect memory store stats (counts, budgets, call counters).",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self.status},
+        ]
+
 
 if __name__ == "__main__":
     import tempfile

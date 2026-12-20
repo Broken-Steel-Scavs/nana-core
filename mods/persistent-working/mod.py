@@ -126,6 +126,39 @@ class PersistentThinkingMod:
             "running": bool(self._worker and self._worker.is_alive()),
         }
 
+    # ---- AI control plane ----
+    def _ai_start(self, goal, project_path=""):
+        self.start_work(goal, project_path)
+        return {"started": True, "goal": goal, "project_path": project_path}
+
+    def _ai_stop(self):
+        self.stop()
+        return {"stopped": True}
+
+    def ai_tools(self):
+        return [
+            {"name": "persistent_work.start",
+             "description": "Start persistent work on a goal: the engine splits it into modules "
+                            "and deepens each module round by round until stopped or budget "
+                            "exhausted. Runs in background; poll with persistent_work.status. "
+                            "On dual-GPU a watchdog brain inspects progress independently.",
+             "parameters": {"type": "object", "properties": {
+                 "goal": {"type": "string", "description": "one-line goal, e.g. 'optimize render to 60fps'"},
+                 "project_path": {"type": "string", "description": "project directory (optional)"}},
+                 "required": ["goal"]},
+             "handler": self._ai_start},
+            {"name": "persistent_work.stop",
+             "description": "Stop the persistent-work engine. READY only switches modules; "
+                            "this is the real stop authority.",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self._ai_stop},
+            {"name": "persistent_work.status",
+             "description": "Inspect current goal, module list, round progress, engine status, "
+                            "gateway mode (single/dual) and whether a watchdog is attached.",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self.status},
+        ]
+
 
 def _selfcheck():
     import tempfile

@@ -11,7 +11,7 @@ r"""一键演示：持续工作 MOD 在单卡 / 双卡两种网关下都能跑�
 用注入的 ask_fn 模拟模型输出（mock 后端回复固定，无法演示规划/深耕语义），
 但网关真实起、MOD 真实读 /health 判单双卡 —— 验证调度接入是真的。
 
-用法：python examples/demo_persistent_thinking.py
+用法：python examples/demo_persistent_working.py
 跑完自动清理所有子进程与运行时 state。
 """
 import json
@@ -26,7 +26,7 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MOCK = os.path.join(ROOT, "examples", "mock_backend.py")
 SERVER = os.path.join(ROOT, "gateway", "server.py")
-MODDIR = os.path.join(ROOT, "mods", "persistent-thinking")
+MODDIR = os.path.join(ROOT, "mods", "persistent-working")
 sys.path.insert(0, MODDIR)
 sys.path.insert(0, ROOT)
 

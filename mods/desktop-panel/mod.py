@@ -66,6 +66,26 @@ class DesktopPanelMod:
             st["server"] = self._ctl.usage()
         return st
 
+    # ---- AI control plane ----
+    def ai_tools(self):
+        return [
+            {"name": "panel.status",
+             "description": "Inspect the desktop control endpoint: listening port, registered "
+                            "actions, and token path. Framework-only (no real UI bundled).",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self.status_all},
+            {"name": "panel.launch_component",
+             "description": "Start a long-lived component detached from this session (survives "
+                            "shell/job-object teardown). Pass an absolute script path.",
+             "parameters": {"type": "object", "properties": {
+                 "script": {"type": "string", "description": "absolute path to the python script"},
+                 "args": {"type": "array", "items": {"type": "string"},
+                          "description": "argv list"},
+                 "cwd": {"type": "string", "description": "working directory"}},
+                 "required": ["script"]},
+             "handler": self.launch_component},
+        ]
+
 
 if __name__ == "__main__":
     import tempfile

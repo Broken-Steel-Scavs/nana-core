@@ -1,0 +1,22 @@
+{
+  "name": "autonomous-mind",
+  "version": "1.0.0",
+  "summary": "自主意识流/常驻思考：后台浅层思考 THINK→SPEAK，空闲才跑、忙则让位，念头注入；单卡/双卡自适应",
+  "entry": "mod.py",
+  "provides": [
+    "autonomous_mind.run_once",
+    "autonomous_mind.start",
+    "autonomous_mind.stop",
+    "autonomous_mind.thoughts",
+    "autonomous_mind.status"
+  ],
+  "requires": [],
+  "hooks": ["on_request"],
+  "mode_aware": {
+    "single": "后台串行产出念头，忙时让位，不抢推理槽",
+    "dual": "低优先级后台流，网关 Dispatcher 选空闲卡；忙时绝不抢带宽"
+  },
+  "runtime_state": ".state/",
+  "stdlib_only": true,
+  "network": "仅经网关（默认 127.0.0.1:8090），不直连后端；网关不可达时保守让位"
+}

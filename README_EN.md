@@ -66,16 +66,20 @@ You have consumer GPUs, want to run a sparsely-activated model (e.g. Qwen4-35B-A
 
 ```
 nana-core/
-├── gateway/          # skeleton: server, context budget, SSE continuation, queue
+├── bootstrap.py       # ★ one-command assembly: gateway + all MODs (for beginners / AI)
+├── AGENTS.md          # ★ onboarding guide for AI assistants (auto-read by major tools)
+├── SKILL.md           # ★ WorkBuddy skill entry
+├── gateway/          # skeleton: server, context budget, SSE continuation, AI control plane
 ├── dispatch/         # dispatcher: affinity, queue, first-token gate
-├── mods/             # optional MODs (interface contract; implementations separate)
-│   ├── persona/      # persona MOD (implemented): 12-drive state machine + hormones + emotion brain + brain-marrow C
-│   ├── memory/       # memory MOD (implemented): L0/L1/L2 layering + BM25 recall + recall service
-│   ├── desktop-panel/        # desktop-panel MOD (implemented): loopback control endpoint + token auth + detached launch
-│   ├── world-tools-cloud/    # bundle MOD (implemented): world seed + tool gate + summary router + TCP relay
-│   └── persistent-thinking/  # persistent-working MOD (implemented): plan→split modules→deepen iteratively + dual-GPU watchdog
+├── mods/             # optional MODs (all implemented)
+│   ├── persona/      # persona MOD: 12-drive state machine + hormones + emotion brain + brain-marrow C
+│   ├── memory/       # memory MOD: L0/L1/L2 layering + BM25 recall + recall service
+│   ├── desktop-panel/        # desktop-panel MOD: loopback control endpoint + token auth + detached launch
+│   ├── world-tools-cloud/    # bundle MOD: world seed + tool gate + summary router + TCP relay
+│   ├── persistent-working/  # persistent-working MOD: plan→split modules→deepen + dual-GPU watchdog
+│   └── autonomous-mind/     # autonomous-mind MOD: background shallow thinking + thought injection + yield when busy
 ├── assets/           # demo media (pelican_bicycle.mp4)
-├── examples/         # zero-dependency demo: mock_backend.py + demo.py
+├── examples/         # zero-dependency demos: mock_backend.py + demo.py
 ├── docs/             # war stories & contracts
 ├── .env.example      # config sample
 ├── LICENSE           # MIT
@@ -92,7 +96,22 @@ The skeleton talks to MODs through a hook bus; MODs never import each other, all
 - **Memory MOD** (`mods/memory/`): L0 always-on (injected into system prefix) + L1 topic recall (injected into the user tail) + L2 archive; SQLite + bigram inverted index + BM25, zero real data. Acts as the `recall` service provider — the Persona MOD reads via the skeleton's `bus_recall()`, never import directly. See `mods/memory/README.md`.
 - **Desktop-panel MOD** (`mods/desktop-panel/`): loopback-only (127.0.0.1) token-authenticated local control endpoint, action dispatch callback (GUI apps marshal to their UI thread themselves), and a detached process launcher (survives session job-object teardown). Framework only — no UI skin, no real buttons. See `mods/desktop-panel/README.md`.
 - **World-tools-cloud MOD** (`mods/world-tools-cloud/`): four independent utilities bundled — world-seed feeder (offline curiosity + optional filtered online refresh), tiered tool gate (identify heavy tools by description markers, prune on demand, fail-safe) + action audit, local-first summarization router (optional cloud fallback, never crashes compaction), and a protocol-agnostic TCP relay (HTTP/SSE/WS passthrough). See `mods/world-tools-cloud/README.md`.
-- **Persistent-working MOD** (`mods/persistent-thinking/`): one-line goal → 2 planning passes + a verification pass yield a module list → iterative per-module deepening (each round does one thing, reports READY/MORE; READY only switches modules, never ends the whole task). Stop authority is only `stop()` / budget / round cap. **Single-GPU**: work brain serial, no watchdog. **Dual-GPU**: work brain + independent watchdog brain on separate sessions, inspection results fed back. All inference goes through the gateway, never direct to backends. See `mods/persistent-thinking/README.md`.
+- **Persistent-working MOD** (`mods/persistent-working/`): one-line goal → 2 planning passes + a verification pass yield a module list → iterative per-module deepening (each round does one thing, reports READY/MORE; READY only switches modules, never ends the whole task). Stop authority is only `stop()` / budget / round cap. **Single-GPU**: work brain serial, no watchdog. **Dual-GPU**: work brain + independent watchdog brain on separate sessions, inspection results fed back. All inference goes through the gateway, never direct to backends. See `mods/persistent-working/README.md`.
+- **Autonomous-mind MOD** (`mods/autonomous-mind/`): background shallow thinking THINK→SPEAK, runs only when idle and yields when busy; thought buffer (TTL + capacity), OU inner drift, injection via gateway. A separate MOD from persistent-working (one mutters to itself, the other splits modules and works). Inference goes through one gateway address; single/dual-GPU decided by the skeleton. See `mods/autonomous-mind/README.md`.
+
+## For AI Assistants / Beginners: One Command to Run Everything
+
+> Built for "beginners with low-end hardware who rely on an AI assistant to find and run this repo". The whole repo is designed for **machine-readability, one command, auto-discovery**.
+
+```bash
+python bootstrap.py                      # gateway + all MODs + mock backends, zero config
+curl http://127.0.0.1:8090/capabilities  # AI reads once: what this is, capabilities, how to call
+curl http://127.0.0.1:8090/tools         # OpenAI function-calling array, pass straight to tools=
+curl -X POST http://127.0.0.1:8090/invoke -H "Content-Type: application/json" \
+  -d '{"tool":"memory.add","arguments":{"content":"user likes tea","category":"core"}}'
+```
+
+The skeleton's **AI control plane** has three endpoints: `/capabilities` (capability overview), `/tools` (standard tool array), `/invoke` (unified call). Every MOD declares `ai_tools()` — **18 tools** register with the skeleton. An AI assistant reads `AGENTS.md` then discovers/calls everything autonomously, no source reading. With real backends set `CORE_BACKENDS` (no mock started); `CORE_MODS` selects a subset.
 
 ## Quick Start
 
@@ -110,7 +129,11 @@ To see the Memory MOD's L0/L1 injection and recall routing: `python examples/dem
 
 Desktop-panel MOD: `python examples/demo_desktop_panel.py` (local control endpoint + token auth, no GUI). Bundle MOD: `python examples/demo_world_tools_cloud.py` (world seed / tool gate / summary router / TCP relay, no network).
 
-Persistent-working MOD: `python examples/demo_persistent_thinking.py` (spins up single-GPU and dual-GPU gateways, demos planning→module split→per-module deepening + dual-GPU watchdog feedback, self-cleaning).
+Persistent-working MOD: `python examples/demo_persistent_working.py` (spins up single-GPU and dual-GPU gateways, demos planning→module split→per-module deepening + dual-GPU watchdog feedback, self-cleaning).
+
+Autonomous-mind MOD: `python examples/demo_autonomous_mind.py` (background shallow thinking under single/dual-GPU, thought production + yield-when-busy + gateway injection, self-cleaning).
+
+**AI control plane end-to-end**: `python examples/demo_ai_interface.py` (starts a gateway with all MODs assembled, demos the AI flow: GET /tools → POST /invoke → GET /capabilities).
 
 ### Wire up real backends (llama.cpp / vLLM / any OpenAI-compatible service)
 

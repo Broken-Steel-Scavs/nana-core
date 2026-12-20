@@ -55,7 +55,7 @@ stop       只在 stop() / 预算 / 轮次上限触发
 
 ```python
 import sys, os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "mods", "persistent-thinking"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "mods", "persistent-working"))
 from mod import PersistentThinkingMod
 
 pt = PersistentThinkingMod(
@@ -69,11 +69,11 @@ pt.start_work("把游戏渲染优化到 60fps", project_path="G:/my-game")
 
 `inspect_fn(prompt) -> reply` 需返回四行：`VERDICT / ISSUES / NEXT / DETAIL`（框架解析容错）。不传时用网关纯文本推理代替（无真实目检，仅演示）。
 
-状态落在 `mods/persistent-thinking/.state/`：`state.json`（进度）、`modules.json`（定稿清单）、`watchdog.json`（监工最新结论）。该目录被 `.gitignore` 忽略。
+状态落在 `mods/persistent-working/.state/`：`state.json`（进度）、`modules.json`（定稿清单）、`watchdog.json`（监工最新结论）。该目录被 `.gitignore` 忽略。
 
 ## 演示
 
-`python examples/demo_persistent_thinking.py` —— 自动起 mock 后端 + 真网关，分别演示单卡（不挂监工）和双卡（挂监工、结论回灌），跑完自动清理。
+`python examples/demo_persistent_working.py` —— 自动起 mock 后端 + 真网关，分别演示单卡（不挂监工）和双卡（挂监工、结论回灌），跑完自动清理。
 
 ## 设计来源
 

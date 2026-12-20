@@ -66,14 +66,18 @@
 
 ```
 nana-core/
-├── gateway/          # 骨架：网关主入口、上下文预算、SSE 续写、看门狗
+├── bootstrap.py       # ★ 一键装配：网关 + 全部 MOD（新手/AI 只需跑这个）
+├── AGENTS.md          # ★ 给 AI 助手读的上手指南（主流工具自动读）
+├── SKILL.md           # ★ WorkBuddy 技能入口
+├── gateway/          # 骨架：网关主入口、上下文预算、SSE 续写、AI 控制面
 ├── dispatch/         # 分发器：亲和、队列、首 token 闸门
-├── mods/             # 可选 MOD（接口契约，实现另放）
-│   ├── persona/      # 人格 MOD（已实现）：12 情欲状态机 + 激素派生 + 情绪脑 + 脑髓 C
-│   ├── memory/       # 记忆 MOD（已实现）：L0/L1/L2 分层 + BM25 召回 + recall 服务
-│   ├── desktop-panel/        # 桌面组件 MOD（已实现）：本地控制端点 + token 鉴权 + 分离式启动
-│   ├── world-tools-cloud/    # 整合 MOD（已实现）：世界种子 + 工具闸门 + 摘要路由 + TCP 中继
-│   └── persistent-thinking/  # 持续工作 MOD（已实现）：规划拆模块 + 逐模块深耕 + 双卡监工
+├── mods/             # 可选 MOD（全部已实现）
+│   ├── persona/      # 人格 MOD：12 情欲状态机 + 激素派生 + 情绪脑 + 脑髓 C
+│   ├── memory/       # 记忆 MOD：L0/L1/L2 分层 + BM25 召回 + recall 服务
+│   ├── desktop-panel/        # 桌面组件 MOD：本地控制端点 + token 鉴权 + 分离式启动
+│   ├── world-tools-cloud/    # 整合 MOD：世界种子 + 工具闸门 + 摘要路由 + TCP 中继
+│   ├── persistent-working/  # 持续工作 MOD：规划拆模块 + 逐模块深耕 + 双卡监工
+│   └── autonomous-mind/     # 自主意识流 MOD：后台浅层思考 + 念头注入 + 忙则让位
 ├── assets/           # 演示素材（pelican_bicycle.mp4）
 ├── examples/         # 零依赖演示：mock_backend.py + demo.py（一键跑通全链路）
 ├── docs/             # 实战文档
@@ -92,7 +96,22 @@ nana-core/
 - **记忆 MOD**（`mods/memory/`）：L0 常驻（进 system 静态前缀）+ L1 话题召回（进 user 动态尾）+ L2 归档；SQLite + bigram 倒排 + BM25，零真实数据。作为 `recall` 服务 provider，人格 MOD 经骨架 `bus_recall()` 中转读取，互不 import。详见 `mods/memory/README.md`。
 - **桌面组件 MOD**（`mods/desktop-panel/`）：只绑 127.0.0.1 + token 鉴权的本地控制端点，动作派发回调（GUI 应用自行投递到 UI 线程），分离式进程启动器（绕开会话 job object 被杀）。纯框架，不含任何 UI 皮肤/真实按钮。详见 `mods/desktop-panel/README.md`。
 - **整合 MOD**（`mods/world-tools-cloud/`）：四个独立工具整合——世界种子供料（离线好奇库 + 可选联网过滤）、工具分级闸门（按描述标记识别重型工具、按需裁剪、fail-safe）+ 行为审计、本地优先摘要路由（云端可选回退、绝不崩压缩）、协议无关 TCP 中继（HTTP/SSE/WS 透传）。详见 `mods/world-tools-cloud/README.md`。
-- **持续工作 MOD**（`mods/persistent-thinking/`）：一句话目标 → 连拆 2 轮 + 第 3 轮校验出模块清单 → 逐模块循环深耕（每轮做一处、报 READY/MORE，READY 只切模块、绝不全局结束）；停止权只在 `stop()`/预算/轮次上限。**单卡**工作脑串行、不挂监工；**双卡**工作脑 + 独立监工脑两会话分卡、目检结论回灌。全部推理经网关，不直连后端。详见 `mods/persistent-thinking/README.md`。
+- **持续工作 MOD**（`mods/persistent-working/`）：一句话目标 → 连拆 2 轮 + 第 3 轮校验出模块清单 → 逐模块循环深耕（每轮做一处、报 READY/MORE，READY 只切模块、绝不全局结束）；停止权只在 `stop()`/预算/轮次上限。**单卡**工作脑串行、不挂监工；**双卡**工作脑 + 独立监工脑两会话分卡、目检结论回灌。全部推理经网关，不直连后端。详见 `mods/persistent-working/README.md`。
+- **自主意识流 MOD**（`mods/autonomous-mind/`）：后台浅层思考 THINK→SPEAK，空闲才跑、忙则让位；念头缓冲（TTL+容量）、OU 内源漂移、经网关注入。与持续工作是两个独立 MOD（前者自言自语，后者拆模块干活）。推理经网关一个地址，单/双卡由骨架调度。详见 `mods/autonomous-mind/README.md`。
+
+## 给 AI 助手 / 新手：一键起全套
+
+> 面向"只有差设备、靠 AI 助手帮忙找开源并运行"的场景。整套仓库为**机器可读、一条命令、自动发现**而设计。
+
+```bash
+python bootstrap.py                      # 网关 + 全部 MOD + mock 后端，零配置
+curl http://127.0.0.1:8090/capabilities  # AI 一读就懂：这是什么、有哪些能力、怎么调
+curl http://127.0.0.1:8090/tools         # OpenAI function calling 数组，直接塞进 tools=
+curl -X POST http://127.0.0.1:8090/invoke -H "Content-Type: application/json" \
+  -d '{"tool":"memory.add","arguments":{"content":"主人喜欢喝茶","category":"core"}}'
+```
+
+骨架的 **AI 控制面**有三个端点：`/capabilities`（能力全景）、`/tools`（标准工具数组）、`/invoke`（统一调用）。每个 MOD 声明 `ai_tools()`，共 **18 个工具**注册到骨架。AI 助手读 `AGENTS.md` 后即可 autonomous 发现并调用全部能力，无需读源码。有真实后端时设 `CORE_BACKENDS` 即不再起 mock；`CORE_MODS` 可只装指定 MOD。
 
 ## 快速开始
 
@@ -110,7 +129,11 @@ python examples/demo.py
 
 桌面组件 MOD：`python examples/demo_desktop_panel.py`（本地控制端点 + token 鉴权，无需 GUI）。整合 MOD：`python examples/demo_world_tools_cloud.py`（世界种子/工具闸门/摘要路由/TCP 中继，无需网络）。
 
-持续工作 MOD：`python examples/demo_persistent_thinking.py`（自动起单卡/双卡两种网关，演示规划拆模块 + 逐模块深耕 + 双卡监工回灌，跑完自动清理）。
+持续工作 MOD：`python examples/demo_persistent_working.py`（自动起单卡/双卡两种网关，演示规划拆模块 + 逐模块深耕 + 双卡监工回灌，跑完自动清理）。
+
+意识流 MOD：`python examples/demo_autonomous_mind.py`（单卡/双卡下后台浅层思考，念头产出 + 忙则让位 + 经网关注入，跑完自动清理）。
+
+**AI 控制面端到端**：`python examples/demo_ai_interface.py`（起装配了全部 MOD 的网关，演示 AI 助手三步：GET /tools → POST /invoke → GET /capabilities）。
 
 ### 接真实后端（llama.cpp / vLLM 等 OpenAI 兼容服务）
 

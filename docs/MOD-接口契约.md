@@ -4,7 +4,8 @@
 
 1. **骨架零人格**：本体不含任何角色设定、记忆、情绪数据。
 2. **MOD 之间不直接 import**：人格 MOD 要读记忆，不 `import memory_mod`，而是向总线喊一声"召回"；依赖由骨架中转。
-3. **依赖方向定死**：记忆 MOD 在人格 MOD 之下——人格（12 情欲 + 激素 + 情绪脑 + 脑髓 C）内部闭环，但吃记忆召回。持续工作 MOD 是独立服务型，不读 `recall`、不挂钩子。
+3. **依赖方向定死**：记忆 MOD 在人格 MOD 之下——人格（12 情欲 + 激素 + 情绪脑 + 脑髓 C）内部闭环，但吃记忆召回。持续工作 MOD 是独立服务型，不读 `recall`、不挂钩子；自主意识流 MOD 只挂 `on_request`（刷新交互时刻以便忙则让位），也不读 `recall`。
+4. **能力可被 AI 发现**：每个 MOD 声明 `ai_tools()`，由骨架 AI 控制面（`/capabilities` `/tools` `/invoke`）统一暴露，AI 助手无需读源码即可发现并调用全部能力。
 
 ## 钩子清单
 
@@ -85,7 +86,7 @@ L2 archive  归档 → 不注入，留盘
 - `cloud.py` 摘要路由：本地优先、云端可选回退、双失败返回最小合法 completion 保住压缩；守卫 system / 恢复指引幂等注入。
 - `web.py` TCP 中继：把 127.0.0.1 服务暴露到隧道网卡，HTTP/SSE/WS 原样透传。
 
-## 持续工作 MOD（`mods/persistent-thinking/`）
+## 持续工作 MOD（`mods/persistent-working/`）
 
 规划驱动的工程引擎：一句话目标 → 自动拆模块 → 逐模块循环深耕，一直跑到人喊停。
 （不是"自主意识流冒念头"——那是另一回事；这里来自 `persistent_engine_v2` 的设计。）
@@ -98,4 +99,31 @@ L2 archive  归档 → 不注入，留盘
 - 依赖：无（独立服务型 MOD，不挂钩子、不读 `recall`）。
 - 单卡 `mode=single` 工作脑串行；双卡 `mode=dual` 工作脑+监工脑两会话分卡、KV 各自独立。
 
-详见 `mods/persistent-thinking/README.md`。
+详见 `mods/persistent-working/README.md`。
+
+## 自主意识流 MOD（`mods/autonomous-mind/`）
+
+后台浅层思考：空闲时 THINK→SPEAK 冒念头、经网关注入，忙则让位。与持续工作是两个独立 MOD。
+
+- `brain.py`：经网关的 THINK/SPEAK 推理（不直连后端）。
+- `buffer.py`：念头缓冲（TTL + 容量），`pull_thoughts()` 供其它 MOD 经骨架服务总线读取。
+- `drift.py`：OU 内源漂移（心境慢慢游走）。
+- `mind.py`：主循环 + 忙让位（`/health` 的 active/depth；网关不可达也保守让位）。
+- 钩子：`on_request`（刷新 last_interaction，有交互则让位）。单/双卡由骨架 `Dispatcher` 决定，MOD 只上报 mode。
+
+详见 `mods/autonomous-mind/README.md`。
+
+## AI 控制面（骨架层）
+
+面向"靠 AI 助手运行本仓库的新手"。骨架提供三个端点，AI 无需读源码即可发现并调用一切：
+
+| 端点 | 作用 |
+|---|---|
+| `GET /capabilities` | 这是什么、装了哪些 MOD、有哪些工具、怎么调 |
+| `GET /tools` | 标准 OpenAI function-calling 数组，可直接塞进 `tools=` |
+| `POST /invoke` | `{"tool":"<name>","arguments":{...}}` → `{"ok":bool,"result":...}` |
+
+- MOD 通过 `ai_tools()` 声明工具（每项含 `name`/`description`/`parameters`/`handler`），由 `bootstrap.py` 统一注册到骨架 `register_tool()`。
+- 骨架 `register_mod(name, **meta)` 记录 MOD 元信息，来源为各 MOD 的 `manifest.json`。
+- `bootstrap.py` 负责进程内隔离装配（各 MOD 目录都有同名 `brain.py`/`store.py`，逐个切 `sys.path` + importlib 按路径加载，避免串味），起网关并注册全部工具。
+- 铁律：MOD 之间仍不直接 import；AI 调用一律经 `/invoke`，与推理链路完全隔离、永不排队。

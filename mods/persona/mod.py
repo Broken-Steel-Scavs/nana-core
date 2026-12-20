@@ -157,6 +157,28 @@ class PersonaMod:
             "tick_count": self.tick_count,
         }
 
+    # ---- AI control plane ----
+    def ai_tools(self):
+        return [
+            {"name": "persona.status",
+             "description": "Inspect the 12 emotion/desire drives, derived hormones/PAD/mode, "
+                            "emotion brain and brain-marrow (C-route) status.",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self.status},
+            {"name": "persona.needs_tool",
+             "description": "Brain-marrow C-route: decide whether a user message is a work "
+                            "instruction requiring tools. Returns bool; False on any failure.",
+             "parameters": {"type": "object", "properties": {
+                 "user_text": {"type": "string", "description": "the user message to classify"}},
+                 "required": ["user_text"]},
+             "handler": self.needs_tool},
+            {"name": "persona.mood_tick",
+             "description": "Advance mood by one time-decay step (also happens automatically "
+                            "every 120s). Returns the current drive values.",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self.mood_tick},
+        ]
+
 
 if __name__ == "__main__":
     import tempfile

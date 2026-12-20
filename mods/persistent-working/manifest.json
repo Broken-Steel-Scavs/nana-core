@@ -1,5 +1,5 @@
 {
-  "name": "persistent-thinking",
+  "name": "persistent-working",
   "version": "1.0.0",
   "summary": "规划驱动的持续工作引擎：一句话目标→拆模块→逐模块循环深耕，单卡/双卡自适应",
   "entry": "mod.py",
