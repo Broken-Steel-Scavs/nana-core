@@ -9,8 +9,16 @@
 > **Never used GitHub? Skip that step.** Copy the line below to your AI assistant — it will clone, install, start and verify everything for you. You don't type a single command:
 >
 > ```
-> Help me install a local AI gateway called nana-core from https://github.com/Broken-Steel-Scavs/nana-core . I'm not technical and I don't know how to use GitHub. Handle the cloning, setup, startup and verification yourself, then just tell me how to talk to it.
+> Install nana-core from https://github.com/Broken-Steel-Scavs/nana-core . I'm not technical and I don't know how to use GitHub.
+> Follow the repo's AGENTS.md / SKILL.md exactly: run python bootstrap.py once to assemble ALL 7 official MODs
+> (persona / memory / emotion / desktop / bundle / persistent-working / autonomous-mind).
+> Do NOT run the bare skeleton alone, do NOT hand-write your own MODs or use CORE_MODS to trim the set,
+> and do NOT treat examples/demo.py's mock backend as a real install.
+> To get the same experience shown on the project home page — memory, persona, persistent work — you must install the full MOD set AND connect my own real model/backend.
+> Handle cloning, the doctor.py check, full install, startup and verification yourself (success = GET /capabilities shows 7 MODs and 25 tools), then tell me how to talk to it.
 > ```
+>
+> **Why the insistence on "full MOD set"**: `bootstrap.py` with no arguments installs all 7 MODs by default — that is the complete form behind the "same experience" claim. The skeleton alone is a **persona-free** gateway: running only it gives you a "can chat but has no memory and no persona" shell. `CORE_MODS` trimming, mock backends, and hand-written MODs do not reproduce the advertised experience and are not what this project promises. Results vary with hardware and model; the numbers on the home page were measured on 2080S + RX590 + Qwen4-35B-A3B.
 
 <video src="assets/pelican_bicycle.mp4" controls width="600"></video>
 

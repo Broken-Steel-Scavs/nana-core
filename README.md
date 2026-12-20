@@ -11,8 +11,14 @@
 > **你完全不会用 GitHub？那一步可以跳过。** 把下面这段话复制给你的 AI 助手，它会替你 clone、装环境、启动、验证——你一条命令都不用敲：
 >
 > ```
-> 帮我装一个叫 nana-core 的本地 AI 网关，仓库在 https://github.com/Broken-Steel-Scavs/nana-core 。我完全不懂技术，也不会用 GitHub。你负责 clone、装环境、启动、验证的全部操作，最后告诉我怎么跟它说话就行。
+> 帮我装 nana-core，仓库在 https://github.com/Broken-Steel-Scavs/nana-core 。我完全不懂技术，也不会用 GitHub。
+> 请严格照仓库的 AGENTS.md / SKILL.md 做：用 python bootstrap.py 一次装配全部 7 个官方 MOD（人格/记忆/情绪/桌面/整合/持续工作/意识流），
+> 不要只跑裸骨架，不要自己手写 MOD 或改 CORE_MODS 裁剪，不要拿 examples/demo.py 的 mock 后端当成装好了。
+> 要跑出和项目主页同款的效果（有记忆、有人格、能持续工作），必须装全套 MOD 并接我自己的真实模型/后端。
+> 你负责 clone、体检（doctor.py）、装全套、启动、验证（GET /capabilities 看到 7 个 MOD 和 25 个工具才算成功），最后告诉我怎么跟它说话。
 > ```
+>
+> **为什么反复强调"全套 MOD"**：`bootstrap.py` 不带参数时默认装全部 7 个 MOD，这就是"同款效果"的完整形态；骨架本身是**零人格**的网关，只跑骨架会得到一个"能对话但没有记忆、没有人格"的空壳。`CORE_MODS` 裁剪、mock 后端、自己手搓的 MOD 都跑不出同款效果，也不是本项目承诺的效果——请别把演示当成品。硬件和模型不同，具体表现会有差异，主页数据是在 2080S + RX590 + Qwen4-35B-A3B 上实测的。
 
 <video src="assets/pelican_bicycle.mp4" controls width="600" poster=""><em>演示视频：pelican on a bicycle（10s）</em></video>
 
