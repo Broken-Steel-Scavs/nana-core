@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: README / 小白上手
+    url: https://github.com/Broken-Steel-Scavs/nana-core#readme
+    about: 先看这里——复制一句话给 AI 助手，它会替你装好，不用懂 GitHub
+  - name: 硬件体检
+    url: https://github.com/Broken-Steel-Scavs/nana-core/blob/main/doctor.py
+    about: 不知道电脑能跑什么模型？先跑 python doctor.py

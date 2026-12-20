@@ -6,6 +6,12 @@
 
 > **消费级显卡，跑出并发。** 两张 8G 消费卡 + 32G 内存，混跑 Qwen4-35B-A3B（35B 总参数 / 3B 激活），撑住双会话并发。不靠大显存、不靠 NCCL、不靠高速互联——靠调度把每张卡的每一分带宽压榨出来。
 
+> **你完全不会用 GitHub？那一步可以跳过。** 把下面这段话复制给你的 AI 助手，它会替你 clone、装环境、启动、验证——你一条命令都不用敲：
+>
+> ```
+> 帮我装一个叫 nana-core 的本地 AI 网关，仓库在 https://github.com/Broken-Steel-Scavs/nana-core 。我完全不懂技术，也不会用 GitHub。你负责 clone、装环境、启动、验证的全部操作，最后告诉我怎么跟它说话就行。
+> ```
+
 <video src="assets/pelican_bicycle.mp4" controls width="600" poster=""><em>演示视频：pelican on a bicycle（10s）</em></video>
 
 一个 OpenAI 兼容的推理网关骨架。**单卡 / 多卡通吃**，核心能力是会话亲和分发 + 首 token 闸门调度。人格、记忆、情绪、持续工作等能力以 MOD 形式挂载，骨架本身不含任何人格数据。
@@ -83,6 +89,7 @@
 ```
 nana-core/
 ├── bootstrap.py       # ★ 一键装配：网关 + 全部 MOD（新手/AI 只需跑这个）
+├── doctor.py          # ★ 硬件体检：能跑什么模型 + 推荐档位 + 现成配置
 ├── AGENTS.md          # ★ 给 AI 助手读的上手指南（主流工具自动读）
 ├── SKILL.md           # ★ WorkBuddy 技能入口
 ├── gateway/          # 骨架：网关主入口、上下文预算、SSE 续写、AI 控制面
@@ -129,6 +136,8 @@ nana-core/
 ## 给 AI 助手 / 新手：一键起全套
 
 > 面向"只有差设备、靠 AI 助手帮忙找开源并运行"的场景。整套仓库为**机器可读、一条命令、自动发现**而设计。
+
+**不知道自己电脑能跑什么？先体检**：`python doctor.py`（AI 助手用 `python doctor.py --json`）会读出 CPU / 内存 / 显卡，直接告诉你推荐哪档模型、参数怎么写、`CORE_BACKENDS` 怎么填。不用自己查显卡型号。
 
 ```bash
 python bootstrap.py                      # 网关 + 全部 MOD + mock 后端，零配置

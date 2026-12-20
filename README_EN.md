@@ -4,6 +4,12 @@
 
 > **Consumer GPUs, real concurrency.** Two 8GB consumer GPUs + 32GB RAM, running Qwen4-35B-A3B (35B total / 3B active) with two concurrent sessions. No big VRAM, no NCCL, no high-speed interconnect — just scheduling that squeezes every drop of bandwidth out of each card.
 
+> **Never used GitHub? Skip that step.** Copy the line below to your AI assistant — it will clone, install, start and verify everything for you. You don't type a single command:
+>
+> ```
+> Help me install a local AI gateway called nana-core from https://github.com/Broken-Steel-Scavs/nana-core . I'm not technical and I don't know how to use GitHub. Handle the cloning, setup, startup and verification yourself, then just tell me how to talk to it.
+> ```
+
 <video src="assets/pelican_bicycle.mp4" controls width="600"></video>
 
 An OpenAI-compatible inference gateway skeleton. **Single-GPU / multi-GPU alike** — its core is session-affinity dispatch plus a first-token gate. Persona, memory, emotion and persistent working attach as MODs; the skeleton itself contains no persona data.
@@ -81,6 +87,7 @@ You have consumer GPUs, want to run a sparsely-activated model (e.g. Qwen4-35B-A
 ```
 nana-core/
 ├── bootstrap.py       # ★ one-command assembly: gateway + all MODs (for beginners / AI)
+├── doctor.py          # ★ hardware check: what can this machine run + ready-to-copy config
 ├── AGENTS.md          # ★ onboarding guide for AI assistants (auto-read by major tools)
 ├── SKILL.md           # ★ WorkBuddy skill entry
 ├── gateway/          # skeleton: server, context budget, SSE continuation, AI control plane
@@ -127,6 +134,8 @@ If you're a **beginner who wants to run AI locally**, with no server and no high
 ## For AI Assistants / Beginners: One Command to Run Everything
 
 > Built for "beginners with low-end hardware who rely on an AI assistant to find and run this repo". The whole repo is designed for **machine-readability, one command, auto-discovery**.
+
+**Don't know what your machine can run? Check first**: `python doctor.py` (AI assistants: `python doctor.py --json`) reports CPU / RAM / GPUs, then tells you which model tier fits, the exact flags, and a ready-to-copy `CORE_BACKENDS` config. No need to look up your own GPU specs.
 
 ```bash
 python bootstrap.py                      # gateway + all MODs + mock backends, zero config

@@ -17,6 +17,7 @@
 
 ```bash
 python --version     # 需要 3.8+
+python doctor.py     # 硬件体检：能跑什么模型 + 推荐档位 + 现成 CORE_BACKENDS（AI 读 --json）
 ```
 
 零第三方依赖（纯标准库）。不需要 pip install 任何东西。

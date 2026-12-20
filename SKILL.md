@@ -65,6 +65,15 @@ curl -s -X POST http://127.0.0.1:8090/invoke \
 
 ## 诊断
 
+先体检硬件（还没起网关也能跑）：
+
+```bash
+python doctor.py          # 人读
+python doctor.py --json   # AI 读：能跑什么模型 + 推荐档位 + CORE_BACKENDS
+```
+
+再看网关状态：
+
 ```bash
 curl -s http://127.0.0.1:8090/health
 ```

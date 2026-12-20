@@ -1,0 +1,55 @@
+name: 报错 / 跑不起来
+description: 网关起不来、demo 报错、模型加载失败
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        填得越全，越容易帮你定位。
+
+        不知道自己显卡型号？先跑 `python doctor.py`，把输出贴到「环境」一栏。
+        报错请贴**完整**内容，不要只截最后一行。
+
+  - type: textarea
+    id: what
+    attributes:
+      label: 出了什么问题
+      description: 你做了什么、期望什么、实际发生了什么
+    validations:
+      required: true
+
+  - type: textarea
+    id: env
+    attributes:
+      label: 环境（doctor.py 输出）
+      description: 贴 `python doctor.py` 的完整输出，含 CPU / 内存 / 显卡 / Python 版本
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: 报错全文
+      description: 完整 traceback / 终端输出，不要截断
+      render: shell
+    validations:
+      required: true
+
+  - type: input
+    id: python
+    attributes:
+      label: Python 版本（如果 doctor.py 跑不起来）
+      placeholder: "3.13.0"
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - Windows
+        - Linux
+        - macOS
+    validations:
+      required: true

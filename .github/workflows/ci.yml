@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check:
+    name: compile + demos + privacy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Compile all
+        run: python -m compileall -q bootstrap.py doctor.py gateway dispatch mods examples
+
+      - name: Run all demos
+        run: |
+          for f in examples/demo*.py; do
+            echo "=== $f ==="
+            python "$f" || exit 1
+          done
+
+      - name: Doctor smoke test
+        run: |
+          python doctor.py > /dev/null
+          python doctor.py --json | python -c "import json,sys; json.load(sys.stdin)"
+
+      - name: Privacy scan
+        run: |
+          if grep -rInE 'ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}' \
+              --include='*.py' --include='*.md' --include='*.json' --include='*.yml' .; then
+            echo "::error::Repository contains a possible credential"
+            exit 1
+          fi
