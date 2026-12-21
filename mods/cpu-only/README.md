@@ -21,7 +21,7 @@ nana-core 主打消费级显卡双卡并发，但很多人手里**一张独显�
 
 ```bash
 python bootstrap.py                      # 默认全装，含 cpu-only
-curl -s http://127.0.0.1:8090/tools      # AI 直接拿到 29 个工具
+curl -s http://127.0.0.1:8090/tools      # AI 直接拿到 31 个工具
 ```
 
 三步走（AI 助手照这个顺序调）：

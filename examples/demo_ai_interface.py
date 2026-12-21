@@ -54,7 +54,7 @@ def main():
     names = [t["function"]["name"] for t in tools]
     print("\n[1] GET /tools -> %d 个工具" % len(tools))
     print("    " + ", ".join(names[:8]) + " ...")
-    assert len(tools) == 29, names
+    assert len(tools) == 31, names
     assert all(t["type"] == "function" and "parameters" in t["function"] for t in tools)
 
     # 步骤 2：按 schema 调用工具
@@ -88,11 +88,11 @@ def main():
     print("    project=%s | mods=%d | tools=%d" % (
         cap["project"], len(cap["mods"]), len(cap["tools"])))
     print("    mods: " + ", ".join(sorted(cap["mods"])))
-    assert len(cap["mods"]) == 7 and len(cap["tools"]) == 29
+    assert len(cap["mods"]) == 7 and len(cap["tools"]) == 31
 
     # health 暴露工具/模块计数
     h = get("/health")
-    assert h["tools"] == 29 and h["mods"] == 7
+    assert h["tools"] == 31 and h["mods"] == 7
     print("\n[4] GET /health -> tools=%d mods=%d hooks=%s" % (
         h["tools"], h["mods"], h["hooks"]))
 

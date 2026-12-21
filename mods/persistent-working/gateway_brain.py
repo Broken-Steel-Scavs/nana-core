@@ -106,19 +106,31 @@ class GatewayBrain:
         self.calls = 0
         self.failures = 0
 
-    def ask(self, system, user, max_tokens=64, temperature=0.9, fallback=""):
+    def ask(self, system, user, max_tokens=64, temperature=0.9, fallback="",
+            image_b64=None, image_mime="image/png"):
+        """推理。image_b64 给了就走 OpenAI 兼容 vision 格式（监工看图判决用）。
+
+        不传图片时行为与旧版完全一致——纯文本调用方零改动。
+        """
         self.calls += 1
+        user_content = user
+        if image_b64:
+            user_content = [
+                {"type": "text", "text": user},
+                {"type": "image_url", "image_url": {
+                    "url": "data:%s;base64,%s" % (image_mime, image_b64)}},
+            ]
         try:
             if self.client is not None:
                 raw = self.client(
                     [{"role": "system", "content": system},
-                     {"role": "user", "content": user}],
+                     {"role": "user", "content": user_content}],
                     max_tokens, temperature)
             else:
                 obj = _http_json(self.gateway + "/v1/chat/completions", {
                     "model": self.model,
                     "messages": [{"role": "system", "content": system},
-                                 {"role": "user", "content": user}],
+                                 {"role": "user", "content": user_content}],
                     "max_tokens": max_tokens, "temperature": temperature,
                     "stream": False,
                 }, timeout=self.timeout)

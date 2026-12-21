@@ -38,7 +38,7 @@ python bootstrap.py          # 一条命令：网关 + 全部 7 个官方 MOD
 - 有真实 llama-server 时，先设 `CORE_BACKENDS='[{"name":"b0","url":"http://127.0.0.1:8080/v1"}]'` 再跑，就不会起 mock。
 - **mock 后端 / `examples/demo.py` 只是机制演示（假对话），绝不能当成"装好了"汇报**。没有真实模型时明确告诉用户"目前是演示模式"。
 - 端口冲突：改 `CORE_PORT`。
-- **验收**：`GET /capabilities` 显示 7 MOD / 29 工具才算全套装配完整。
+- **验收**：`GET /capabilities` 显示 7 MOD / 31 工具才算全套装配完整。
 
 ## 同款效果的诚实边界（防夸大）
 
@@ -71,7 +71,7 @@ curl -s -X POST http://127.0.0.1:8090/invoke \
 - 遗忘：`memory.forget_preview`（**先预览**）→ `memory.groom`（执行归档/遗忘）→ `memory.forget`（按 id 删单条）→ `memory.decay`（固化衰减）。core 记忆免疫，绝不被遗忘。
 - 情绪：`persona.status`、`persona.needs_tool`、`persona.mood_tick`
 - 世界/工具/摘要：`world.seed`、`world.refresh`、`cloud.summarize`、`tools.audit`
-- 持续工作：`persistent_work.start`（一句话目标→自动拆模块深耕）、`persistent_work.status`、`persistent_work.stop`
+- 持续工作：`persistent_work.start`（一句话目标→自动拆模块深耕）、`persistent_work.status`、`persistent_work.stop`、`persistent_work.chat`（对话式起停/进度/运行中注入，双卡先问 Y/N）、`persistent_work.inspect`（截图目检四行判决）
 - 意识流：`autonomous_mind.status`、`autonomous_mind.pull_thoughts`、`autonomous_mind.run_once`
 - 桌面：`panel.status`、`panel.launch_component`
 - **纯 CPU（无显卡）**：`cpu.inspect`（读硬件）→ `cpu.plan`（出方案）→ `cpu.fallback`（大模型降级）→ `cpu.estimate`（速度估算）→ `cpu.backends`（配置串）→ `cpu.guide`（操作步骤）

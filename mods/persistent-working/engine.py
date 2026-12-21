@@ -95,10 +95,11 @@ class PersistentEngine:
 
     def __init__(self, brain=None, log=None, state_path=None, ask_fn=None,
                  watchdog=None, watchdog_every=2, yield_wait=8, between=3,
-                 max_consec_fail=3, respect_busy=True):
+                 max_consec_fail=3, respect_busy=True, inject_path=None):
         self.brain = brain or GatewayBrain(log=log)
         self.log = log or (lambda m: None)
         self.state_path = state_path
+        self.inject_path = inject_path   # 一次性注入文件，下一轮 prompt 读到并消费
         self.ask_fn = ask_fn                # 自测注入 ask(prompt)->str
         self.watchdog = watchdog            # 监工对象（submit/start/stop），None=单卡
         self.watchdog_every = watchdog_every
@@ -192,6 +193,21 @@ class PersistentEngine:
                         round_no, module["name"], "（带监工反馈）" if wd_fb else ""))
 
                 prompt = build_work_prompt(goal, project_path, module, mh, round_no, wd_fb)
+                # 运行中实时注入：主人对话里说的话一次性进下一轮 prompt（收敛/换方向）
+                if self.inject_path and os.path.exists(self.inject_path):
+                    try:
+                        with open(self.inject_path, "r", encoding="utf-8-sig") as f:
+                            inj = json.load(f)
+                        prompt += "\n\n★ 主人实时指令（%s）：%s\n本轮优先响应，做完再继续原计划。" % (
+                            inj.get("kind", "inject"), inj.get("text", ""))
+                        self.log("本轮注入主人指令: %s" % str(inj.get("text", ""))[:60])
+                    except Exception as ex:  # noqa: BLE001
+                        self.log("注入读取失败: %s" % ex)
+                    finally:
+                        try:
+                            os.remove(self.inject_path)
+                        except OSError:
+                            pass
                 self._save(status=S_RUNNING, rounds=round_no,
                            current_module=module["id"], elapsed_sec=int(time.time() - t0))
                 reply, err = "", ""

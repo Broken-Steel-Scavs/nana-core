@@ -33,6 +33,9 @@ from gateway_brain import GatewayBrain, gateway_status
 from planner import Planner
 from engine import PersistentEngine, S_RUNNING, S_STOPPED
 from watchdog import Watchdog
+import trigger
+import ctl as _ctl
+import shot as _shot
 
 
 class PersistentThinkingMod:
@@ -63,6 +66,18 @@ class PersistentThinkingMod:
             watchdog_every=watchdog_every, yield_wait=yield_wait, between=between,
             respect_busy=respect_busy)
 
+        # 对话内触发 + 审计确认（G 盘 v2 实战提炼）：一次性注入文件由 engine 下轮消费
+        self.inject_path = os.path.join(self.state_dir, "inject.json")
+        self.engine.inject_path = self.inject_path
+        self._controller = _ctl.Controller(
+            start_fn=lambda goal, **kw: self._ai_start(goal, kw.get("project_path", "")),
+            start_audited_fn=lambda goal, **kw: self._ai_start_audited(goal, kw.get("project_path", "")),
+            stop_fn=lambda reason="chat": self.stop(),
+            status_fn=self._engine_state,
+            is_dual_fn=self._decide_watchdog,
+            inject_fn=self._inject,
+            log=self.log, max_rounds=self.max_rounds, budget_sec=self.budget_sec)
+
     def _plan_ask(self, prompt):
         if self.ask_fn is not None:
             return self.ask_fn(prompt)
@@ -77,8 +92,11 @@ class PersistentThinkingMod:
         st = gateway_status(gateway=self.gateway)
         return st["mode"] in ("dual", "multi")
 
-    def start_work(self, goal, project_path="", background=True):
-        """一句话目标 → 自动拆模块 → 逐模块深耕。返回线程（后台）或结果 dict。"""
+    def start_work(self, goal, project_path="", background=True, force_watchdog=None):
+        """一句话目标 → 自动拆模块 → 逐模块深耕。返回线程（后台）或结果 dict。
+
+        force_watchdog=True 即审计版（双卡监工）；None=按网关 mode 自动决定。
+        """
         self._goal = goal
         self._goal_path = project_path
 
@@ -92,7 +110,8 @@ class PersistentThinkingMod:
                           f, ensure_ascii=False, indent=1)
             # 2) 单卡/双卡：决定是否挂监工
             wd = None
-            if self._decide_watchdog():
+            wd_on = force_watchdog if force_watchdog is not None else self._decide_watchdog()
+            if wd_on:
                 wd = Watchdog(goal, project_path, inspect=self.inspect_fn,
                               brain=self.brain, log=self.log,
                               result_path=os.path.join(self.state_dir, "watchdog.json"))
@@ -126,14 +145,72 @@ class PersistentThinkingMod:
             "running": bool(self._worker and self._worker.is_alive()),
         }
 
+    # ---- 对话内控制（G 盘 v2 实战）----
+    def _engine_state(self):
+        """给 Controller 的精简状态（只含它需要的字段）。"""
+        st = self.engine.status() or {}
+        return {
+            "status": st.get("status", "idle"),
+            "engine_alive": bool(self._worker and self._worker.is_alive()),
+            "rounds": st.get("rounds", 0),
+            "max_rounds": self.engine.state.get("max_rounds", self.max_rounds),
+            "goal": self._goal,
+            "progress": st.get("progress", []),
+        }
+
+    def _inject(self, text, kind="inject"):
+        """主人对话里的话写入一次性注入文件，后台会话下一轮读到并消费。"""
+        payload = {"kind": str(kind), "text": str(text or "").strip(),
+                   "created_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+        with open(self.inject_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+        return {"ok": True, "kind": payload["kind"], "text": payload["text"]}
+
+    def handle_chat(self, text, messages=None):
+        """对话式控制入口。返回 (action, reply)；reply 非空就直接显示，不再走推理。"""
+        return self._controller.handle(text, messages)
+
+    def start_audited_work(self, goal, project_path="", background=True):
+        """审计版：强制挂监工脑（双卡一张干活一张目检），其余同 start_work。"""
+        return self.start_work(goal, project_path, background=background, force_watchdog=True)
+
     # ---- AI control plane ----
     def _ai_start(self, goal, project_path=""):
         self.start_work(goal, project_path)
-        return {"started": True, "goal": goal, "project_path": project_path}
+        return {"ok": True, "started": True, "goal": goal,
+                "project_path": project_path, "budget_sec": self.budget_sec}
+
+    def _ai_start_audited(self, goal, project_path=""):
+        self.start_audited_work(goal, project_path)
+        return {"ok": True, "started": True, "audited": True,
+                "goal": goal, "project_path": project_path, "budget_sec": self.budget_sec}
 
     def _ai_stop(self):
         self.stop()
         return {"stopped": True}
+
+    def _ai_chat(self, text, messages=None):
+        action, reply = self.handle_chat(text, messages)
+        return {"action": action, "reply": reply, "handled": bool(reply)}
+
+    def _ai_inspect(self, dist_dir, url=None, goal="", project_path="",
+                    module="", wait_sec=4, timeout=90):
+        """监工目检：截图 → 干净会话看图 → 四行判决。需浏览器 + dist 目录。"""
+        try:
+            b64 = _shot.shot_as_b64(dist_dir, url=url, wait_sec=wait_sec, timeout=timeout)
+        except Exception as ex:  # noqa: BLE001
+            return {"ok": False, "err": "截图失败: %s" % ex}
+        from watchdog import build_watchdog_prompt, parse_watchdog
+        prompt = build_watchdog_prompt(goal or self._goal, project_path or getattr(self, "_goal_path", ""),
+                                       {"name": module} if module else None, [], url or "")
+        reply = self.brain.ask(
+            "你是独立监工，只凭截图判决画面，不要调用任何工具。严格输出四行 "
+            "VERDICT/ISSUES/NEXT/DETAIL。", prompt, max_tokens=256, temperature=0.3,
+            fallback="", image_b64=b64)
+        wd = parse_watchdog(reply, 0)
+        wd["ok"] = True
+        wd["reply"] = reply
+        return wd
 
     def ai_tools(self):
         return [
@@ -157,6 +234,31 @@ class PersistentThinkingMod:
                             "gateway mode (single/dual) and whether a watchdog is attached.",
              "parameters": {"type": "object", "properties": {}},
              "handler": self.status},
+            {"name": "persistent_work.chat",
+             "description": "Chat-style control of persistent work: say 'start a goal' / 'stop' / "
+                            "'progress' / an instruction while running. On dual-GPU it asks Y/N "
+                            "first (Y=audited watchdog mode, N=plain). Returns the action taken "
+                            "and a ready-to-show reply; no model call when it handles the message.",
+             "parameters": {"type": "object", "properties": {
+                 "text": {"type": "string", "description": "user message text"},
+                 "messages": {"type": "array", "description": "optional full chat messages for "
+                                                              "agent-wrapped prompts"}},
+                 "required": ["text"]},
+             "handler": self._ai_chat},
+            {"name": "persistent_work.inspect",
+             "description": "Watchdog inspection: take a one-shot screenshot of a built dist "
+                            "directory, feed the image to a clean reasoning session and return a "
+                            "four-line verdict (VERDICT/ISSUES/NEXT/DETAIL). Needs a local "
+                            "headless browser; screenshot service starts and stops per call.",
+             "parameters": {"type": "object", "properties": {
+                 "dist_dir": {"type": "string", "description": "built dist directory with index.html"},
+                 "url": {"type": "string", "description": "optional external page URL"},
+                 "goal": {"type": "string", "description": "goal to verify"},
+                 "project_path": {"type": "string", "description": "project directory"},
+                 "module": {"type": "string", "description": "module name under inspection"},
+                 "timeout": {"type": "integer", "description": "finite screenshot timeout seconds"}},
+                 "required": ["dist_dir"]},
+             "handler": self._ai_inspect},
         ]
 
 
