@@ -77,7 +77,7 @@ def extract_project_path(goal):
     return ""
 
 
-def default_project_dir(goal, task_type="code", output_root=None):
+def default_project_dir(goal, task_type="code", output_root=None, create_dir=True):
     """goal 没指定项目目录时，在 output_root 下按确定性命名新建项目目录。
 
     项目名 = goal 关键词（去掉 @引用、去标点、截短）+ 目标短 hash：
@@ -91,7 +91,8 @@ def default_project_dir(goal, task_type="code", output_root=None):
     name = _UNSAFE_NAME.sub("", core)[:12] or fallback
     h = hashlib.md5(raw.encode("utf-8")).hexdigest()[:6]
     d = os.path.join(root, "%s-%s" % (name, h))
-    os.makedirs(d, exist_ok=True)
+    if create_dir:
+        os.makedirs(d, exist_ok=True)
     return d
 
 
@@ -105,19 +106,22 @@ def detect_task_type(goal):
     return "code"
 
 
-def resolve_goal(goal, project_path=None, watchdog=None, output_root=None):
+def resolve_goal(goal, project_path=None, watchdog=None, output_root=None,
+                 create_dir=True):
     """通用目标解析：展开 @引用、提取项目路径、按任务类型定监工。
 
     返回 dict：{goal, project_path, watchdog, task_type, project_auto}。
     project_path / watchdog 显式传入时覆盖自动判断。
     路径只认 goal 原文里的明确指定；@引用文件里写的"建议目录"不算用户指定，避免跑偏。
+    create_dir=False 时只算确定性目录、不落盘（控制层预检用，避免副作用）。
     """
     raw = str(goal or "").strip()
     expanded = _expand_at_refs(raw)
     pp = (project_path or "").strip() or extract_project_path(raw)
     auto = False
     if not pp:
-        pp = default_project_dir(raw, detect_task_type(raw), output_root=output_root)
+        pp = default_project_dir(raw, detect_task_type(raw),
+                                 output_root=output_root, create_dir=create_dir)
         auto = True
     task = detect_task_type(expanded)
     # 文本创作任务默认不开监工（截图对纯文本无意义，还占带宽）；显式 watchdog=True 可强制开

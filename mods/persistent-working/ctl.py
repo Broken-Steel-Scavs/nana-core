@@ -11,15 +11,44 @@
   * 续跑 Y/N：审计确认后、启动前，若 resume_info_fn() 检测到历史方案，再问一句
     续跑/全新；Y→resume=True（跳过规划、接着上次进度），N→全新跑。
   * 自然收敛只在任务确实运行时生效，没跑时大白话当普通聊天。
+  * 通用目标解析（2026-12-22，V1 无审计单卡路径同步）：单卡与审计两条启动路径
+    统一在控制层预解析 @引用/项目路径/任务类型，查续跑按本次目标的项目路径查
+    （不再误用上一次任务的 _goal_path），并把解析结果透传给 start_fn。
 
 用法：
     ctl = Controller(start_fn=..., start_audited_fn=..., stop_fn=...,
                      status_fn=..., is_dual_fn=..., inject_fn=..., resume_info_fn=...)
     action, reply = ctl.handle("持续模式：优化游戏", messages=None)
 """
+import inspect
 import time
 
+import resolve as _resolve
 import trigger as _tg
+
+
+def _accepts_positional(fn):
+    """注入函数是否接受至少一个位置参数（兼容无参 resume_info_fn）。"""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return any(p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+               for p in sig.parameters.values())
+
+
+def _accepts_kw(fn, name):
+    """注入函数是否接受指定关键字参数或 **kwargs（兼容老 start_fn）。"""
+    if fn is None:
+        return False
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return True
+    if any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values()):
+        return True
+    p = sig.parameters.get(name)
+    return bool(p and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY))
 
 
 class Controller:
@@ -38,6 +67,25 @@ class Controller:
         self.max_rounds = int(max_rounds)
         self.budget_sec = int(budget_sec)
         self._pending = None          # {"goal":..., "ts":..., "started_by":..., "stage":..., ...}
+
+    # ---- 通用目标解析（纯预检，不建目录；真正落盘由挂载方 start_work 完成）----
+    def _resolve_for(self, goal):
+        return _resolve.resolve_goal(goal, create_dir=False)
+
+    def _call_resume_info(self, goal):
+        """按本次目标的项目路径查续跑，返回 (info, resolved)。
+        修 V1 单卡 BUG：旧版不传 project_path，挂载方用上一次任务的 _goal_path，
+        换目标时会误报"有历史方案可续跑"或续到旧方案上。
+        """
+        r = self._resolve_for(goal)
+        try:
+            # 动态探测签名：挂载方可能在运行时替换注入函数（demo / 热挂载）
+            info = (self.resume_info_fn(r["project_path"])
+                    if _accepts_positional(self.resume_info_fn) else self.resume_info_fn())
+        except Exception as ex:  # noqa: BLE001
+            self.log("[持续控制] resume_info 失败: %s" % ex)
+            info = None
+        return (info or None), r
 
     # ---- pending 询问（审计 / 续跑 两阶段）----
     def set_pending(self, goal, started_by="chat", stage="audit", **kw):
@@ -64,25 +112,32 @@ class Controller:
             self.log("[持续控制] status 失败: %s" % ex)
             return False
 
-    def _start(self, goal, audited, started_by, resume=False):
+    def _start(self, goal, audited, started_by, resume=False, resolved=None):
+        r = resolved or self._resolve_for(goal)
+        kw = dict(started_by=started_by, resume=resume,
+                  max_rounds=self.max_rounds, budget_sec=self.budget_sec)
         try:
             if self._running():
                 res = {"ok": False, "err": "已有持续任务在跑"}
             elif audited and self.start_audited_fn is not None:
-                res = self.start_audited_fn(
-                    goal, started_by=started_by, resume=resume,
-                    max_rounds=self.max_rounds, budget_sec=self.budget_sec)
+                if _accepts_kw(self.start_audited_fn, "project_path"):
+                    kw["project_path"] = r["project_path"]
+                res = self.start_audited_fn(goal, **kw)
             else:
-                res = self.start_fn(
-                    goal, started_by=started_by, resume=resume,
-                    max_rounds=self.max_rounds, budget_sec=self.budget_sec)
+                if _accepts_kw(self.start_fn, "project_path"):
+                    kw["project_path"] = r["project_path"]
+                res = self.start_fn(goal, **kw)
         except Exception as ex:  # noqa: BLE001
             res = {"ok": False, "err": str(ex)}
-        return res or {"ok": False, "err": "empty start result"}
+        res = res or {"ok": False, "err": "empty start result"}
+        # 解析结果补齐到启动回执（挂载方已返回时以其为准）
+        for k in ("project_path", "task_type", "project_auto", "watchdog"):
+            res.setdefault(k, r[k])
+        return res
 
-    def _finish_start(self, goal, audited, started_by, resume):
+    def _finish_start(self, goal, audited, started_by, resume, resolved=None):
         """真正启动，返回 (action, reply)。"""
-        res = self._start(goal, audited, started_by, resume=resume)
+        res = self._start(goal, audited, started_by, resume=resume, resolved=resolved)
         tag = "v2-start" if audited else "v1-start"
         self.log("[持续控制] 启动 %s resume=%s ok=%s" % (tag, resume, res.get("ok")))
         return (tag, _tg.confirm_message("start", goal, res))
@@ -114,18 +169,14 @@ class Controller:
                                           resume=(ans == "yes"))
             # 第一阶段：审计 Y/N → 若有历史方案，转第二阶段问续跑；否则直接启动
             audited = (ans == "yes")
-            info = None
-            try:
-                info = self.resume_info_fn() or None
-            except Exception as ex:  # noqa: BLE001
-                self.log("[持续控制] resume_info 失败: %s" % ex)
+            info, r = self._call_resume_info(goal)
             if info and info.get("available"):
                 self.set_pending(goal, started_by=pending.get("started_by", "chat"),
                                  stage="resume", audited=audited)
                 self.log("[持续控制] 检测到历史方案，转续跑询问 goal=%s" % goal[:50])
                 return ("ask-resume", _tg.resume_prompt(info))
             return self._finish_start(goal, audited, pending.get("started_by", "chat"),
-                                      resume=False)
+                                      resume=False, resolved=r)
 
         # 2) 进度查询（必须先于 detect）
         if _tg.is_progress_query(utrigger):
@@ -153,17 +204,13 @@ class Controller:
                 self.set_pending(goal, started_by="chat", stage="audit")
                 self.log("[持续控制] 双卡驻留，转审计询问 goal=%s" % goal[:50])
                 return ("ask-audit", _tg.audit_prompt(goal))
-            # 单卡无审计问：但历史方案仍要问一次续跑
-            info = None
-            try:
-                info = self.resume_info_fn() or None
-            except Exception as ex:  # noqa: BLE001
-                self.log("[持续控制] resume_info 失败: %s" % ex)
+            # 单卡无审计问：但历史方案仍要问一次续跑（按本次目标路径查，不沿用上次 _goal_path）
+            info, r = self._call_resume_info(goal)
             if info and info.get("available"):
                 self.set_pending(goal, started_by="chat", stage="resume", audited=False)
                 self.log("[持续控制] 单卡检测到历史方案，转续跑询问 goal=%s" % goal[:50])
                 return ("ask-resume", _tg.resume_prompt(info))
-            res = self._start(goal, audited=False, started_by="chat")
+            res = self._start(goal, audited=False, started_by="chat", resolved=r)
             self.log("[持续控制] 单卡启动 ok=%s" % res.get("ok"))
             return ("v1-start", _tg.confirm_message("start", goal, res))
 
@@ -300,6 +347,56 @@ def _selftest():
     act, reply = ctl3.handle("Y")
     assert act == "v2-start" and resumes[-1] is False, (act, resumes)
     print("12 无历史方案不追问: OK")
+
+    # 13 V1 单卡无审计路径：通用解析透传 + 按本次目标路径查续跑（不沿用上次 _goal_path）
+    import os
+    import shutil
+    import tempfile
+    td = tempfile.mkdtemp(prefix="ctl_resolve_")
+    try:
+        ref = os.path.join(td, "brief.md")
+        with open(ref, "w", encoding="utf-8") as f:
+            f.write("目标项目目录：C:\\old-ignored\n这是写小说的任务。\n刀法：性格反噬。\n")
+        seen = {"paths": [], "goals": []}
+        def start_v1(goal, **kw):
+            seen["goals"].append(goal)
+            seen["paths"].append(kw.get("project_path"))
+            state["running"] = True
+            return {"ok": True}
+        def resume_info(path=None):
+            seen["paths"].append(("resume", path))
+            return None
+        ctl4 = Controller(start_fn=start_v1,
+                          stop_fn=lambda r: state.update(running=False),
+                          status_fn=status_fn, is_dual_fn=lambda: False,
+                          resume_info_fn=resume_info)
+        state.update(running=False)
+        act, reply = ctl4.handle("持续模式：@%s 开始写小说" % ref.replace("\\", "/"))
+        assert act == "v1-start", act
+        r = ctl4._resolve_for(seen["goals"][-1])
+        assert "性格反噬" in r["goal"], "控制层应正确解析 @引用（展开由挂载方 start_work 执行）"
+        assert r["task_type"] == "text" and r["watchdog"] is False, "文本任务应自动关监工"
+        rp = seen["paths"][0]
+        assert rp[0] == "resume" and "性格反噬" not in str(rp[1]), "续跑应按本次目标解析，不读引用内建议目录"
+        assert seen["paths"][1] == rp[1] == r["project_path"], "启动应透传同一解析出的 project_path"
+        assert rp[1] and reply, "解析路径与启动回执都应非空"
+        # 控制层只做预检、不创建目录（落盘由 start_work 负责）
+        assert not any(os.path.isdir(os.path.join(td, n)) for n in os.listdir(td)
+                       if n != "brief.md"), "控制层不该有建目录副作用"
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+    print("13 V1单卡通用解析透传+续跑路径修正: OK")
+
+    # 14 老挂载方兼容：start_fn 不接 project_path、resume_info_fn 无参
+    def legacy_start(goal, started_by="", resume=False, max_rounds=None, budget_sec=None):
+        state["running"] = True
+        return {"ok": True, "legacy": True}
+    ctl5 = Controller(start_fn=legacy_start, status_fn=status_fn,
+                      is_dual_fn=lambda: False)
+    state.update(running=False)
+    act, reply = ctl5.handle("持续模式：整理分镜")
+    assert act == "v1-start" and "整理分镜" in reply, (act, reply)
+    print("14 老挂载方签名兼容: OK")
     print("ALL CONTROLLER SELF-TESTS PASSED")
 
 

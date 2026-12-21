@@ -105,6 +105,12 @@ stop       只在 stop() / 预算 / 轮次上限触发
 `output_root` 构造时可传，也可用环境变量 `PERSISTENT_WORK_OUTPUT`，默认 `cwd/output`。
 `status()` 与 `_ai_start()` 返回 `task_type` / `project_auto` / 解析后的 `project_path`。
 
+**单卡无审计路径同样走统一解析**（`ctl.py`）：对话触发的 V1 单卡与 V2 审计两条路径
+在控制层都先做一次纯预检解析（`create_dir=False`，无建目录副作用），把
+`project_path` 透传给启动函数并补齐到启动回执。查续跑也按**本次目标解析出的项目路径**
+查，修掉了旧版沿用上一次任务 `_goal_path`、换目标时误报"有历史方案可续跑"的 BUG。
+注入函数兼容老签名（无参 `resume_info_fn`、不接 `project_path` 的 `start_fn`）。
+
 ## 文件
 
 | 文件 | 职责 |
@@ -114,7 +120,7 @@ stop       只在 stop() / 预算 / 轮次上限触发
 | `engine.py` | 逐模块深耕主循环：READY/MORE、护栏、状态落盘、监工回灌；`load_resume_state()` 只读恢复历史进度 |
 | `watchdog.py` | 双卡监工：三轮规划出验收清单 + 清单模式只报失败项 + 双证据判决解析 + 回灌 + 有限超时 |
 | `trigger.py` | 对话触发解析：起停/进度/注入/审计 Y/N/续跑 Y/N，包装鲁棒，零副作用 |
-| `ctl.py` | 控制状态机：双卡审计询问 → 续跑询问 → Y/N 消费 → 审计版/普通版分流 + resume 标志，单实例互斥 |
+| `ctl.py` | 控制状态机：双卡审计询问 → 续跑询问 → Y/N 消费 → 审计版/普通版分流 + resume 标志，单实例互斥；V1/V2 均预解析目标并透传项目路径 |
 | `shot.py` | 监工的眼睛：一次性 HTTP + headless 截图 + base64 + 任意 URL 截图 + 代码/构建证据采集 + verify_mode 判据，有限超时 |
 | `resolve.py` | 通用目标解析：@引用展开、项目路径自动提取/确定性新建、任务类型判定与监工默认开关 |
 | `mod.py` | 入口：组装三层，按网关 mode + 任务类型决定挂不挂监工，暴露 6 个 AI 工具（含 resume_info） |
