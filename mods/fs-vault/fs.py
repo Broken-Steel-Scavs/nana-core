@@ -45,31 +45,58 @@ class FileVault:
         except Exception:
             pass
 
+    # POSIX 系统目录红线：这些根目录（及其子路径）永不碰。
+    _POSIX_SYSTEM_ROOTS = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64",
+                           "/sys", "/proc", "/boot", "/dev", "/var", "/root")
+
+    def _resolve_posix(self, s):
+        """POSIX 绝对路径的安全边界（Linux/macOS，含 CI）。"""
+        s = s.replace("\\", "/")  # 统一正斜杠，避免依赖宿主 os.path 的平台语义
+        if not s.startswith("/"):
+            return None, "要写清楚绝对路径，比如 /home/me/文件.txt。（系统目录我不动。）"
+        # 用 posixpath 规范化 ..（即使在 Windows 上模拟测试也得到 POSIX 结果）
+        import posixpath
+        abs_path = posixpath.normpath(s)  # 规范化 .. 后再校验，防穿越
+        # 根目录本身、系统目录一律拒绝
+        for root in self._POSIX_SYSTEM_ROOTS:
+            if abs_path == root or abs_path.startswith(root + "/"):
+                return None, "这是系统目录（%s），我不碰。" % root
+        if abs_path == "/":
+            return None, "这是根目录，我不碰。"
+        # allowed_drives 在 POSIX 下可当"允许的根前缀"用；为空/全空则不限制前缀
+        allowed = [d.replace("\\", "/").rstrip("/") for d in (self.allowed_drives or [])]
+        allowed = [a for a in allowed if a]
+        if allowed:
+            if not any(abs_path == a or abs_path.startswith(a + "/") for a in allowed):
+                return None, "这个路径不在允许范围（只允许：%s）。" % ", ".join(self.allowed_drives)
+        return abs_path, None
+
     def resolve(self, path):
-        """解析为允许操作的绝对路径。越界返回 (None, 原因)。"""
+        """解析为允许操作的绝对路径。越界返回 (None, 原因)。跨平台。"""
         s = str(path or "").strip()
         if not s:
             return None, "路径是空的，说清楚要哪个文件或文件夹。"
-        norm = s.replace("/", "\\")
-        while norm.startswith("\\\\?\\") or norm.startswith("\\\\.\\"):
-            norm = norm[4:]
-        if norm.startswith("\\\\"):
-            return None, "这是网络路径（\\\\开头），我不碰。"
-        drive, _ = ntpath.splitdrive(norm)
-        if len(drive) < 2 or drive[1] != ":" or not drive[0].isalpha():
-            return None, "要写清楚哪个盘，比如 D:\\我的文件.txt。（系统盘我不动。）"
-        letter = drive[0].upper()
-        if letter == self.system_drive:
-            return None, "这是系统盘（%s:），我不碰。" % letter
-        if self.allowed_drives and letter not in self.allowed_drives:
-            return None, "这个盘不在允许范围（只允许：%s）。" % ", ".join(self.allowed_drives)
-        abs_path = ntpath.normpath(norm)
-        drive2, _ = ntpath.splitdrive(abs_path)
-        if len(drive2) < 2 or drive2[0].upper() == self.system_drive:
-            return None, "这个路径绕回系统盘了，我不碰。"
-        if self.allowed_drives and drive2[0].upper() not in self.allowed_drives:
-            return None, "这个路径绕出了允许范围，我不碰。"
-        return abs_path, None
+        # Windows device path / UNC 先拦（POSIX 上这些是普通文件名，但仍拒绝防混淆）
+        if s.startswith("\\\\?\\") or s.startswith("\\\\.\\") or s.startswith("\\\\"):
+            return None, "这是网络路径或设备路径（\\\\开头），我不碰。"
+        drive, _ = ntpath.splitdrive(s)
+        is_windows = len(drive) >= 2 and drive[1] == ":" and drive[0].isalpha()
+        if is_windows:
+            norm = s.replace("/", "\\")
+            abs_path = ntpath.normpath(norm)
+            drive2, _ = ntpath.splitdrive(abs_path)
+            letter = drive[0].upper()
+            if letter == self.system_drive:
+                return None, "这是系统盘（%s:），我不碰。" % letter
+            if self.allowed_drives and letter not in self.allowed_drives:
+                return None, "这个盘不在允许范围（只允许：%s）。" % ", ".join(self.allowed_drives)
+            if len(drive2) < 2 or drive2[0].upper() == self.system_drive:
+                return None, "这个路径绕回系统盘了，我不碰。"
+            if self.allowed_drives and drive2[0].upper() not in self.allowed_drives:
+                return None, "这个路径绕出了允许范围，我不碰。"
+            return abs_path, None
+        # 非 Windows 盘符 → POSIX 绝对路径
+        return self._resolve_posix(s)
 
     def read(self, path):
         p, err = self.resolve(path)
@@ -214,12 +241,14 @@ if __name__ == "__main__":
     drive = os.path.splitdrive(tempfile.gettempdir())[0].rstrip(":").upper()
     with tempfile.TemporaryDirectory() as td:
         v = FileVault(system_drive="Z",  # pretend Z is the protected system drive in this test
-                      allowed_drives=[drive],
+                      allowed_drives=[drive] if drive else [],
                       log_path=os.path.join(td, "audit.log"))
         # 拒绝系统盘(Z) / 网络路径 / device path / 空路径
         assert v.resolve("Z:\\Windows\\x")[1], "system drive must be blocked"
         assert v.resolve("\\\\server\\share")[1], "UNC must be blocked"
         assert v.resolve("\\\\?\\Z:\\x")[1], "device path must be blocked"
+        # POSIX: 系统目录也要拒绝
+        assert v.resolve("/etc/passwd")[1], "POSIX system dir must be blocked"
         r = v.write(os.path.join(td, "a.txt"), "hello")
         assert r["ok"], r
         r = v.read(os.path.join(td, "a.txt"))

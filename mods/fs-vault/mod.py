@@ -125,7 +125,7 @@ if __name__ == "__main__":
     import tempfile
     drive = os.path.splitdrive(tempfile.gettempdir())[0].rstrip(":").upper()
     with tempfile.TemporaryDirectory() as td:
-        fv = FsVaultMod(allowed_drives=[drive], system_drive="Z",
+        fv = FsVaultMod(allowed_drives=[drive] if drive else [], system_drive="Z",
                         vault_root=os.path.join(td, "drawer"),
                         log_path=os.path.join(td, "audit.log"))
         assert fv.fs_write(os.path.join(td, "x.txt"), "hi")["ok"]
