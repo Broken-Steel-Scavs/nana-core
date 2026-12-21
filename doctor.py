@@ -292,6 +292,10 @@ def startup_hint(gpus):
         if amd:
             lines.append("副卡是 AMD/Radeon：走 Vulkan 后端，启动参数必须带 -dev Vulkan1；"
                          "显存紧时 KV 用 q4_0、MoE cache 降到 1024、视觉投影留显存。")
+            lines.append("★ 启动脚本若用 Windows PowerShell 5.1 且含中文注释：文件必须存成 UTF-8 with BOM。"
+                         "无 BOM 时 PS5.1 按 GBK 解码，中文注释乱码会吞掉紧邻的 '-dev','Vulkan1' 参数行，"
+                         "结果进程看着起来了却没绑副卡（默认落回 CUDA0 主卡）。"
+                         "排查法：看 Event 4104 脚本块日志有无乱码，或 WMI 实抓命令行确认 -dev Vulkan1 在不在。")
         return lines
     if mode == "single":
         return ["检测到一张独立显卡：起一个 llama-server 绑 8080，CORE_BACKENDS 填一个后端即可，"
