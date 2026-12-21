@@ -127,9 +127,18 @@ def assemble(mods=None, log=None):
         kw = {}
         if d == "memory":
             kw = dict(register_hook=server.register_hook,
-                      register_recall=server.register_recall_provider)
+                      register_recall=server.register_recall_provider,
+                      register_service=server.register_service)
         elif d == "persona":
-            kw = dict(register_hook=server.register_hook)
+            # Forge writes L0 identity via the skeleton bus (memory services),
+            # never by importing memory. MODs stay isolated.
+            kw = dict(
+                register_hook=server.register_hook,
+                find_l0=lambda src: server.bus_call(
+                    "memory.find_by_source", src, expect="dict"),
+                replace_l0=lambda content, src: server.bus_call(
+                    "memory.replace_l0", content, src, expect="dict"),
+            )
         elif d == "world-tools-cloud":
             kw = dict(register_hook=server.register_hook)
         elif d == "autonomous-mind":

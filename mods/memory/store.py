@@ -322,6 +322,52 @@ class MemoryStore:
                      "source_label": source_label(r["source"]), "category": r["category"],
                      "created_at": r["created_at"], "heat": r["heat"]} for r in rows]
 
+    def find_by_source(self, source, category=None):
+        """Find memories by exact source tag (e.g. 'persona-forge') for L0 identity checks.
+
+        Returns a dict {"found": bool, "count": int, "items": [...]} — never raises.
+        """
+        with self._lock:
+            with self._session() as c:
+                if category:
+                    rows = c.execute(
+                        "SELECT * FROM memories WHERE source=? AND category=? ORDER BY id",
+                        (source, category)).fetchall()
+                else:
+                    rows = c.execute(
+                        "SELECT * FROM memories WHERE source=? ORDER BY id",
+                        (source,)).fetchall()
+            items = [{"id": r["id"], "content": r["content"], "source": r["source"],
+                      "category": r["category"], "created_at": r["created_at"]}
+                     for r in rows]
+            return {"found": bool(items), "count": len(items), "items": items}
+
+    def replace_l0(self, content, source="persona-forge"):
+        """Re-forge an L0 identity: replace all core memories with this source tag.
+
+        Deletes prior core rows of the same source (explicit re-forge, not the
+        general forget path), then adds one fresh core memory. Returns the add()
+        result plus how many old rows were replaced. Keeps persona changes from
+        piling up in L0 and starving the prefix cache.
+        """
+        content = (content or "").strip()
+        if not content:
+            return {"ok": False, "action": "rejected", "message": "empty content"}
+        if len(content) > 400:
+            return {"ok": False, "action": "rejected", "message": "too long (>400 chars)"}
+        replaced = 0
+        with self._lock:
+            with self._session() as c:
+                cur = c.execute(
+                    "DELETE FROM memories WHERE source=? AND category=?",
+                    (source, CAT_CORE))
+                replaced = cur.rowcount
+            if replaced:
+                self._dirty = True
+        res = self.add(content, source=source, category=CAT_CORE, on_near="keep")
+        res["replaced"] = replaced
+        return res
+
     def context_block_split(self, query="", l1_budget=1000, l0_budget=1400, top_k=6):
         """Return (l0_static, l1_dynamic) text blocks.
 

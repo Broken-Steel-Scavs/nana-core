@@ -33,6 +33,7 @@ from drives import Drives, BASELINE, KEYS
 import mood_field
 from brain import EmotionBrain, parse_json_int
 from brain_marrow import BrainMarrow
+from forge import PersonaForge, FORGE_SOURCE
 
 # Generic sentiment scoring prompt (persona-agnostic).
 SCORE_SYS = (
@@ -54,7 +55,8 @@ SCORE_TO_DRIVES = {
 
 
 class PersonaMod:
-    def __init__(self, register_hook=None, drives_path=None, log=None):
+    def __init__(self, register_hook=None, drives_path=None, log=None,
+                 find_l0=None, replace_l0=None):
         self.log = log or (lambda m: None)
         self.drives = Drives(path=drives_path, log=self.log).load()
         self.brain = EmotionBrain(log=self.log)
@@ -63,10 +65,21 @@ class PersonaMod:
         self._tick_stop = threading.Event()
         self.last_score = None
         self.tick_count = 0
+        # Persona forge: writes go through callbacks injected by bootstrap from
+        # the skeleton bus (memory services), so MODs never import each other.
+        # set_baseline is local: it mutates THIS mod's drives and persists.
+        self.forge = PersonaForge(
+            find_l0=find_l0, replace_l0=replace_l0,
+            set_baseline=self._forge_set_baseline, log=self.log)
         if register_hook:
             register_hook("on_request", self.on_request)
             register_hook("on_response", self.on_response)
             register_hook("mood_tick", self.mood_tick)
+
+    def _forge_set_baseline(self, values):
+        applied = self.drives.set_baseline(values)
+        self.drives.save()
+        return applied
 
     # ---- hooks ----
     def on_request(self, payload):
@@ -153,6 +166,7 @@ class PersonaMod:
             "mood_field": mood_field.status(),
             "brain": self.brain.status(),
             "marrow": self.marrow.status(),
+            "forge": self.forge.status(),
             "last_score": self.last_score,
             "tick_count": self.tick_count,
         }
@@ -177,6 +191,49 @@ class PersonaMod:
                             "every 120s). Returns the current drive values.",
              "parameters": {"type": "object", "properties": {}},
              "handler": self.mood_tick},
+            {"name": "persona.forge.check",
+             "description": "ONBOARDING FIRST STEP. Check whether this install already has a "
+                            "persona identity in L0. On a fresh install it does NOT. Returns "
+                            "has_persona + a next_step telling you to ask the user: set a "
+                            "persona (questionnaire) or randomize one? Call this right after "
+                            "installing before the first real chat.",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self.forge.check},
+            {"name": "persona.forge.questions",
+             "description": "Get the persona questionnaire: 4 gender options (male/female/"
+                            "apache helicopter/genderless) + 12 questions mapped 1:1 to the "
+                            "seven emotions and five desires. Ask the user these, then pass the "
+                            "chosen option values to persona.forge.apply.",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self.forge.questions},
+            {"name": "persona.forge.preview",
+             "description": "Dry-run: compose a persona from gender + 12 answers WITHOUT writing "
+                            "anything. Show the returned identity text to the user for approval "
+                            "before calling apply. Values may be numbers or the option labels.",
+             "parameters": {"type": "object", "properties": {
+                 "gender": {"type": "string", "enum": ["male", "female", "apache", "none"],
+                            "description": "chosen gender key"},
+                 "answers": {"type": "object", "description": "question key -> chosen value or label"},
+                 "name": {"type": "string", "description": "optional name; auto-picked if omitted"}},
+                 "required": ["gender", "answers"]},
+             "handler": self.forge.preview},
+            {"name": "persona.forge.apply",
+             "description": "Commit the persona: write the identity into L0 core memory and set "
+                            "the 12-drive baseline so it survives restarts and mood decay. "
+                            "Use after the user approves a preview.",
+             "parameters": {"type": "object", "properties": {
+                 "gender": {"type": "string", "enum": ["male", "female", "apache", "none"]},
+                 "answers": {"type": "object", "description": "question key -> chosen value or label"},
+                 "name": {"type": "string", "description": "optional name"}},
+                 "required": ["gender", "answers"]},
+             "handler": self.forge.apply},
+            {"name": "persona.forge.random",
+             "description": "Skip the questionnaire: randomize gender + all 12 answers and "
+                            "immediately forge a persona. Use when the user picks 'randomize'.",
+             "parameters": {"type": "object", "properties": {
+                 "name": {"type": "string", "description": "optional name"}},
+                 "required": []},
+             "handler": self.forge.random},
         ]
 
 
@@ -195,6 +252,19 @@ if __name__ == "__main__":
         assert p.drives.values()["joy"] > BASELINE["joy"], "joy should rise"
         p.on_response(payload)
         p.mood_tick()
-        print("hooks:", [n for n, _ in hooks])
-        print("joy:", p.drives.values()["joy"], "| score:", p.last_score)
+        # forge: detect -> preview -> apply -> check baseline persisted
+        assert not p.forge.check()["has_persona"], "fresh install has no persona"
+        tools = {t["name"] for t in p.ai_tools()}
+        assert "persona.forge.check" in tools and "persona.forge.apply" in tools
+        answers = {k: 80 for k in KEYS}
+        joy_before = p.drives.values()["joy"]
+        prev = p.forge.preview("female", answers, name="小满")
+        assert prev["ok"] and prev["baseline"]["joy"] == 80
+        assert p.drives.values()["joy"] == joy_before, "preview must not write"
+        applied = p.forge.apply("female", answers, name="小满")
+        assert applied["ok"] and p.drives.baseline()["joy"] == 80
+        assert p.drives.values()["joy"] == 80, "apply snaps values onto forged base"
+        print("hooks:", [n for n, _ in hooks], "| tools:", len(tools))
+        print("joy:", p.drives.values()["joy"], "| score:", p.last_score,
+              "| forged base:", p.drives.baseline()["joy"])
         print("PERSONA MOD SELF-CHECK OK")

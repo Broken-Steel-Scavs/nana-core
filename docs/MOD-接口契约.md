@@ -23,8 +23,12 @@
 | 服务名 | 提供方 | 调用方 | 骨架 API | 返回 | 骨架状态 |
 |---|---|---|---|---|---|
 | `recall` | 记忆 MOD | 人格 MOD | `register_service("recall", fn)` / `bus_recall(query, ...)` | 记忆片段列表 | 已实现 |
+| `memory.find_by_source` | 记忆 MOD | 人格 MOD（forge） | `register_service(...)` / `bus_call(name, ..., expect="dict")` | `{found,count,items}` | 已实现 |
+| `memory.replace_l0` | 记忆 MOD | 人格 MOD（forge） | 同上 | `add()` 结果 + `replaced` | 已实现 |
 
 `recall` 不是"按序链式"钩子，而是"多 provider 聚合"服务：所有 provider 的命中合并返回；无 provider 时返回 `[]`，骨架零记忆也能推理。MOD 之间不直接 import，调用方只经骨架 `bus_recall()`。
+
+`bus_call(name, *args, expect="dict"|"list"|None)` 是通用服务调用：按注册顺序聚合所有 provider（dict merge / list extend / 取最后非 None），无 provider 时返回中性空值，异常隔离。人格铸造经它读写 L0 身份（`memory.find_by_source` 检测、`memory.replace_l0` 覆盖式重铸），不 import 记忆 MOD。`register_service` 对任意服务名自动建桶。
 
 ## 挂载方式
 
@@ -53,6 +57,7 @@
 - **激素系统**：纯计算零 token，12 维情绪 → 6 激素 → PAD + 11 模式。
 - **情绪脑**：闲聊/情绪打分走免费本地脑，降级原生用本地模型，不烧在线 token。
 - **脑髓 C**：只判"要不要干活"，接到开关，不产生内容、不碰工具。
+- **人格铸造 forge**（`forge.py`）：新用户的 onboarding。骨架零人格，首次启动经 `persona.forge.check()` 检测无 L0 身份后，AI 助手问"设定还是随机"——问卷是性别四选一（含阿帕奇武装直升机彩蛋）+ 12 题七情五欲（1:1 映射 12 维基线）。`apply()` 把身份写进 L0 core（经 `memory.replace_l0` 覆盖式，不堆叠）、把 12 维目标值设为 drives 基线（v3 state 的 `baseline` 字段，`relax()`/`decay()` 朝它回落，重启/衰减不丢）。写 L0 经骨架服务总线，不 import 记忆 MOD。
 
 ## 记忆 MOD（`mods/memory/`）
 

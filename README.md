@@ -15,7 +15,7 @@
 > 请严格照仓库的 AGENTS.md / SKILL.md 做：用 python bootstrap.py 一次装配全部 7 个官方 MOD（人格/记忆/情绪/桌面/整合/持续工作/意识流），
 > 不要只跑裸骨架，不要自己手写 MOD 或改 CORE_MODS 裁剪，不要拿 examples/demo.py 的 mock 后端当成装好了。
 > 要跑出和项目主页同款的效果（有记忆、有人格、能持续工作），必须装全套 MOD 并接我自己的真实模型/后端。
-> 你负责 clone、体检（doctor.py）、装全套、启动、验证（GET /capabilities 看到 7 个 MOD 和 31 个工具才算成功），最后告诉我怎么跟它说话。
+> 你负责 clone、体检（doctor.py）、装全套、启动、验证（GET /capabilities 看到 7 个 MOD 和 38 个工具才算成功），最后告诉我怎么跟它说话。
 > ```
 >
 > **为什么反复强调"全套 MOD"**：`bootstrap.py` 不带参数时默认装全部 7 个 MOD，这就是"同款效果"的完整形态；骨架本身是**零人格**的网关，只跑骨架会得到一个"能对话但没有记忆、没有人格"的空壳。`CORE_MODS` 裁剪、mock 后端、自己手搓的 MOD 都跑不出同款效果，也不是本项目承诺的效果——请别把演示当成品。硬件和模型不同，具体表现会有差异，主页数据是在 2080S + RX590 + Qwen4-35B-A3B 上实测的。
@@ -103,7 +103,7 @@ nana-core/
 ├── gateway/          # 骨架：网关主入口、上下文预算、SSE 续写、AI 控制面
 ├── dispatch/         # 分发器：亲和、队列、首 token 闸门
 ├── mods/             # 可选 MOD（全部已实现）
-│   ├── persona/      # 人格 MOD：12 情欲状态机 + 激素派生 + 情绪脑 + 脑髓 C
+│   ├── persona/      # 人格 MOD：12 情欲状态机 + 激素派生 + 情绪脑 + 脑髓 C + 人格铸造 forge
 │   ├── memory/       # 记忆 MOD：L0/L1/L2 分层 + BM25 召回 + recall 服务
 │   ├── desktop-panel/        # 桌面组件 MOD：本地控制端点 + token 鉴权 + 分离式启动
 │   ├── world-tools-cloud/    # 整合 MOD：世界种子 + 工具闸门 + 摘要路由 + TCP 中继
@@ -124,7 +124,7 @@ nana-core/
 
 ### 已实现 MOD
 
-- **人格 MOD**（`mods/persona/`）：七情五欲 12 维状态机 → 6 激素 → PAD/复合模式 → 情绪脑 → 脑髓 C。零角色数据，纯 stdlib。默认情绪脑走本地网关（零 key），**建议配一个免费在线源**（如智谱 GLM-4-Flash）以降低延迟、不占逻辑脑推理槽。详见 `mods/persona/README.md`。
+- **人格 MOD**（`mods/persona/`）：七情五欲 12 维状态机 → 6 激素 → PAD/复合模式 → 情绪脑 → 脑髓 C → **人格铸造 forge**。仓库零角色数据：首次启动由 AI 助手引导主人做一次铸造——先问"设定还是随机"，设定走性别四选一（含阿帕奇武装直升机彩蛋）+ 12 题七情五欲问卷，组合生成后写进 L0 身份 + 12 维基线（重启/衰减不丢）。默认情绪脑走本地网关（零 key），**建议配一个免费在线源**（如智谱 GLM-4-Flash）降低延迟、不占逻辑脑推理槽。详见 `mods/persona/README.md`。
 - **记忆 MOD**（`mods/memory/`）：L0 常驻（进 system 静态前缀）+ L1 话题召回（进 user 动态尾）+ L2 归档；SQLite + bigram 倒排 + BM25，零真实数据。作为 `recall` 服务 provider，人格 MOD 经骨架 `bus_recall()` 中转读取，互不 import。详见 `mods/memory/README.md`。
 - **桌面组件 MOD**（`mods/desktop-panel/`）：只绑 127.0.0.1 + token 鉴权的本地控制端点，动作派发回调（GUI 应用自行投递到 UI 线程），分离式进程启动器（绕开会话 job object 被杀）。纯框架，不含任何 UI 皮肤/真实按钮。详见 `mods/desktop-panel/README.md`。
 - **整合 MOD**（`mods/world-tools-cloud/`）：四个独立工具整合——世界种子供料（离线好奇库 + 可选联网过滤）、工具分级闸门（按描述标记识别重型工具、按需裁剪、fail-safe）+ 行为审计、本地优先摘要路由（云端可选回退、绝不崩压缩）、协议无关 TCP 中继（HTTP/SSE/WS 透传）。详见 `mods/world-tools-cloud/README.md`。
@@ -163,7 +163,7 @@ curl -X POST http://127.0.0.1:8090/invoke -H "Content-Type: application/json" \
   -d '{"tool":"memory.add","arguments":{"content":"主人喜欢喝茶","category":"core"}}'
 ```
 
-骨架的 **AI 控制面**有三个端点：`/capabilities`（能力全景）、`/tools`（标准工具数组）、`/invoke`（统一调用）。每个 MOD 声明 `ai_tools()`，共 **31 个工具**注册到骨架。AI 助手读 `AGENTS.md` 后即可 autonomous 发现并调用全部能力，无需读源码。有真实后端时设 `CORE_BACKENDS` 即不再起 mock；`CORE_MODS` 可只装指定 MOD。
+骨架的 **AI 控制面**有三个端点：`/capabilities`（能力全景）、`/tools`（标准工具数组）、`/invoke`（统一调用）。每个 MOD 声明 `ai_tools()`，共 **38 个工具**注册到骨架。AI 助手读 `AGENTS.md` 后即可 autonomous 发现并调用全部能力，无需读源码。有真实后端时设 `CORE_BACKENDS` 即不再起 mock；`CORE_MODS` 可只装指定 MOD。
 
 ## 快速开始
 
@@ -176,6 +176,7 @@ python examples/demo.py
 你会看到两路请求分别落到不同后端，第二路的首 token 被闸门延后（等第一路 prefill 结束才放行）——这就是多卡调度的核心机制，不用真卡也能验证。
 
 想看人格 MOD 怎么随对话演化 12 情欲状态：`python examples/demo_persona.py`（正面/负面两句，打印 joy/affection/yearning/sorrow 的变化）。
+想看新用户怎么从空白拿到人格：`python examples/demo_persona_forge.py`（检测空白→问卷→试铸→落地→重铸覆盖→重启持久化，全程临时目录）。
 
 想看记忆 MOD 的 L0/L1 分层注入与召回中转：`python examples/demo_memory.py`（预置几条记忆，打印注入到 system 的 L0、追加到 user 的 L1，以及经骨架 `bus_recall()` 的命中）。
 
@@ -226,8 +227,8 @@ curl http://127.0.0.1:8090/v1/chat/completions \
 
 ## 设计原则
 
-- 骨架零人格：不内置任何角色设定、记忆、情绪数据。
-- 依赖中转：MOD 之间不互相 import，全部走骨架钩子。
+- 骨架零人格：不内置任何角色设定、记忆、情绪数据；人格由首次启动的铸造流程现场生成（`persona.forge`）。
+- 依赖中转：MOD 之间不互相 import，全部走骨架钩子/服务总线。
 - 纯 stdlib：骨架不引入第三方依赖，import 无副作用。
 
 ## 文档

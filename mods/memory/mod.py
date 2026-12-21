@@ -49,7 +49,8 @@ def _last_user_text(messages):
 
 
 class MemoryMod:
-    def __init__(self, register_hook=None, register_recall=None, db_path=None, log=None):
+    def __init__(self, register_hook=None, register_recall=None, register_service=None,
+                 db_path=None, log=None):
         self.log = log or (lambda m: None)
         self.store = MemoryStore(db_path=db_path)
         self.inject = os.environ.get("MEMORY_INJECT", "1") != "0"
@@ -64,6 +65,10 @@ class MemoryMod:
             register_hook("on_response", self.on_response)
         if register_recall:
             register_recall(self.recall)
+        # L0 identity services for other MODs (e.g. persona forge) via the bus.
+        if register_service:
+            register_service("memory.find_by_source", self.find_by_source)
+            register_service("memory.replace_l0", self.replace_l0)
 
     # ---- provider for the bus ----
     def recall(self, query, top_k=None, budget_chars=None):
@@ -73,6 +78,14 @@ class MemoryMod:
             query,
             top_k=top_k or self.top_k,
             budget_chars=budget_chars or self.l1_budget)
+
+    def find_by_source(self, source, category=None):
+        """Bus service: locate L0 identity memories by source tag."""
+        return self.store.find_by_source(source, category=category)
+
+    def replace_l0(self, content, source="persona-forge"):
+        """Bus service: re-forge one L0 identity memory (replace, never stack)."""
+        return self.store.replace_l0(content, source=source)
 
     # ---- hooks ----
     def on_request(self, payload):
@@ -217,6 +230,23 @@ class MemoryMod:
                             "computed on the fly; call it only to persist decayed heat.",
              "parameters": {"type": "object", "properties": {}},
              "handler": self.decay},
+            {"name": "memory.find_by_source",
+             "description": "Find L0/core memories by exact source tag (e.g. 'persona-forge'). "
+                            "Use to check whether a persona identity has been set.",
+             "parameters": {"type": "object", "properties": {
+                 "source": {"type": "string", "description": "source tag to match"},
+                 "category": {"type": "string", "description": "optional layer filter (core/episodic/archive)"}},
+                 "required": ["source"]},
+             "handler": self.find_by_source},
+            {"name": "memory.replace_l0",
+             "description": "Replace all core memories carrying a source tag with one fresh L0 "
+                            "memory. Used by persona forge to re-forge identity without stacking. "
+                            "Content must be <=400 chars.",
+             "parameters": {"type": "object", "properties": {
+                 "content": {"type": "string", "description": "new L0 identity text"},
+                 "source": {"type": "string", "description": "source tag (default persona-forge)"}},
+                 "required": ["content"]},
+             "handler": self.replace_l0},
         ]
 
 
@@ -239,6 +269,20 @@ if __name__ == "__main__":
         assert "tea" in out["messages"][-1]["content"], "L1 should be in user tail"
         hits = providers[0]("tea over coffee")
         assert hits and "tea" in hits[0]["content"], "recall provider should work"
+        # L0 identity services: find + replace (re-forge, no stacking)
+        svc = []
+        mem2 = MemoryMod(register_service=lambda n, f: svc.append((n, f)),
+                         db_path=os.path.join(td, "m2.sqlite3"))
+        assert [n for n, _ in svc] == ["memory.find_by_source", "memory.replace_l0"]
+        assert not mem2.find_by_source("persona-forge")["found"]
+        r1 = mem2.replace_l0("Name: Nova. Gender: female. Warm and curious.",
+                             source="persona-forge")
+        assert r1["ok"] and r1["replaced"] == 0
+        r2 = mem2.replace_l0("Name: Nova. Gender: female. Calm and brave.",
+                             source="persona-forge")
+        assert r2["ok"] and r2["replaced"] == 1
+        found = mem2.find_by_source("persona-forge", category="core")
+        assert found["count"] == 1 and "brave" in found["items"][0]["content"]
         print("hooks:", [n for n, _ in hooks], "| providers:", len(providers))
-        print("status:", mem.status())
+        print("services:", [n for n, _ in svc], "| l0 re-forge:", found["count"])
         print("MEMORY MOD SELF-CHECK OK")

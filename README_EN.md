@@ -15,7 +15,7 @@
 > Do NOT run the bare skeleton alone, do NOT hand-write your own MODs or use CORE_MODS to trim the set,
 > and do NOT treat examples/demo.py's mock backend as a real install.
 > To get the same experience shown on the project home page — memory, persona, persistent work — you must install the full MOD set AND connect my own real model/backend.
-> Handle cloning, the doctor.py check, full install, startup and verification yourself (success = GET /capabilities shows 7 MODs and 31 tools), then tell me how to talk to it.
+> Handle cloning, the doctor.py check, full install, startup and verification yourself (success = GET /capabilities shows 7 MODs and 38 tools), then tell me how to talk to it.
 > ```
 >
 > **Why the insistence on "full MOD set"**: `bootstrap.py` with no arguments installs all 7 MODs by default — that is the complete form behind the "same experience" claim. The skeleton alone is a **persona-free** gateway: running only it gives you a "can chat but has no memory and no persona" shell. `CORE_MODS` trimming, mock backends, and hand-written MODs do not reproduce the advertised experience and are not what this project promises. Results vary with hardware and model; the numbers on the home page were measured on 2080S + RX590 + Qwen4-35B-A3B.
@@ -103,7 +103,7 @@ nana-core/
 ├── gateway/          # skeleton: server, context budget, SSE continuation, AI control plane
 ├── dispatch/         # dispatcher: affinity, queue, first-token gate
 ├── mods/             # optional MODs (all implemented)
-│   ├── persona/      # persona MOD: 12-drive state machine + hormones + emotion brain + brain-marrow C
+│   ├── persona/      # persona MOD: 12-drive state machine + hormones + emotion brain + brain-marrow C + persona forge
 │   ├── memory/       # memory MOD: L0/L1/L2 layering + BM25 recall + recall service
 │   ├── desktop-panel/        # desktop-panel MOD: loopback control endpoint + token auth + detached launch
 │   ├── world-tools-cloud/    # bundle MOD: world seed + tool gate + summary router + TCP relay
@@ -124,7 +124,7 @@ The skeleton talks to MODs through a hook bus; MODs never import each other, all
 
 ### Implemented MODs
 
-- **Persona MOD** (`mods/persona/`): 12-drive state machine (7 emotions + 5 desires) → 6 hormones → PAD/compound modes → emotion brain → brain-marrow C. Zero persona data, pure stdlib. The emotion brain defaults to the local gateway (no key); **a free cloud source is recommended** (e.g. Zhipu GLM-4-Flash) to cut latency and avoid occupying the logic brain's inference slot. See `mods/persona/README.md`.
+- **Persona MOD** (`mods/persona/`): 12-drive state machine (7 emotions + 5 desires) → 6 hormones → PAD/compound modes → emotion brain → brain-marrow C → **persona forge**. Zero bundled persona data, pure stdlib: on first launch the AI assistant asks the owner "customize or randomize?" — customize = gender pick (four options incl. the Apache-helicopter easter egg) + 12 questions mapped 1:1 to the seven emotions/five desires; the result is written to an L0 identity + 12-drive baseline (survives restarts and decay). The emotion brain defaults to the local gateway (no key); **a free cloud source is recommended** (e.g. Zhipu GLM-4-Flash) to cut latency and avoid occupying the logic brain's inference slot. See `mods/persona/README.md`.
 - **Memory MOD** (`mods/memory/`): L0 always-on (injected into system prefix) + L1 topic recall (injected into the user tail) + L2 archive; SQLite + bigram inverted index + BM25, zero real data. Acts as the `recall` service provider — the Persona MOD reads via the skeleton's `bus_recall()`, never import directly. See `mods/memory/README.md`.
 - **Desktop-panel MOD** (`mods/desktop-panel/`): loopback-only (127.0.0.1) token-authenticated local control endpoint, action dispatch callback (GUI apps marshal to their UI thread themselves), and a detached process launcher (survives session job-object teardown). Framework only — no UI skin, no real buttons. See `mods/desktop-panel/README.md`.
 - **World-tools-cloud MOD** (`mods/world-tools-cloud/`): four independent utilities bundled — world-seed feeder (offline curiosity + optional filtered online refresh), tiered tool gate (identify heavy tools by description markers, prune on demand, fail-safe) + action audit, local-first summarization router (optional cloud fallback, never crashes compaction), and a protocol-agnostic TCP relay (HTTP/SSE/WS passthrough). See `mods/world-tools-cloud/README.md`.
@@ -163,7 +163,7 @@ curl -X POST http://127.0.0.1:8090/invoke -H "Content-Type: application/json" \
   -d '{"tool":"memory.add","arguments":{"content":"user likes tea","category":"core"}}'
 ```
 
-The skeleton's **AI control plane** has three endpoints: `/capabilities` (capability overview), `/tools` (standard tool array), `/invoke` (unified call). Every MOD declares `ai_tools()` — **31 tools** register with the skeleton. An AI assistant reads `AGENTS.md` then discovers/calls everything autonomously, no source reading. With real backends set `CORE_BACKENDS` (no mock started); `CORE_MODS` selects a subset.
+The skeleton's **AI control plane** has three endpoints: `/capabilities` (capability overview), `/tools` (standard tool array), `/invoke` (unified call). Every MOD declares `ai_tools()` — **38 tools** register with the skeleton. An AI assistant reads `AGENTS.md` then discovers/calls everything autonomously, no source reading. With real backends set `CORE_BACKENDS` (no mock started); `CORE_MODS` selects a subset.
 
 ## Quick Start
 
@@ -176,6 +176,7 @@ python examples/demo.py
 You'll see two requests land on different backends, with the second one's first token delayed by the gate (released only after the first finishes prefill) — the core of multi-GPU scheduling, verifiable without real cards.
 
 To see the Persona MOD evolve its 12 drives through conversation: `python examples/demo_persona.py` (a positive and a negative message, printing how joy/affection/yearning/sorrow change).
+To see how a fresh install forges a persona from blank: `python examples/demo_persona_forge.py` (detect blank → questionnaire → preview → apply → re-forge overwrite → persistence across restart, all in a temp dir).
 
 To see the Memory MOD's L0/L1 injection and recall routing: `python examples/demo_memory.py` (seeds a few memories, prints L0 injected into system, L1 appended to user, and hits via `bus_recall()`).
 

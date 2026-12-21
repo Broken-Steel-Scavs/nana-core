@@ -1,15 +1,39 @@
 # Persona MOD · 人格系统
 
-成套人格能力：七情五欲状态机 → 激素派生 → 情绪脑 → 脑髓 C。骨架零人格，这个 MOD 才带情绪结构；但**不含任何具体角色的数据**（名字、声音、背景故事、记忆都是接入方的事）。
+成套人格能力：七情五欲状态机 → 激素派生 → 情绪脑 → 脑髓 C → **人格铸造 forge**。骨架零人格，这个 MOD 才带情绪结构；但**不预置任何具体角色**（名字、性格、记忆都由首次启动时的铸造流程生成，仓库里零角色数据）。
 
-## 四层结构
+## 第五层：人格铸造（forge.py）——新用户怎么拿到人格
+
+骨架和 MOD 装好时是**空白人格**：没有名字、没有性格、没有 12 维基线。
+`forge.py` 是 onboarding 入口：一次问卷 → 组合生成 → 写 L0 身份 + 12 维基线。
+
+**流程**（AI 助手按 `AGENTS.md` 引导主人）：
+
+1. `persona.forge.check()` → 无 L0 身份时先问主人"**设定人格**还是**随机生成**"。
+2. **设定**：`persona.forge.questions()` 返回——
+   - 性别四选一：**男 / 女 / 阿帕奇武装直升机 / 无性别**（彩蛋选项保留，铸出机械冷幽默人格）；
+   - 12 道题，1:1 对应七情五欲每一维，每题选项直接映射到该维的目标基线值。
+   - 收集每题选的值 → `preview(gender, answers)` 给主人看 → 确认后 `apply(...)`。
+   **随机**：`persona.forge.random()` 一把出，不用问 13 题。
+3. `apply` 一次性做两件事：把身份文本写进 **L0 core 记忆**（`memory.replace_l0` 覆盖式，不堆叠）、把 12 维目标值设为 **drives 基线**。
+
+**为什么基线必须跟着改**：`drives.py` 的 `relax()`/`decay()` 会朝基线回落——
+只写 L0 不改基线，铸出来的性格会被慢慢抹平回默认值。v3 state 新增 `baseline`
+字段，铸造时 `set_baseline()` 把当前值和基线一起设过去，重启/衰减都稳。
+老 state（v2，无 `baseline` 字段）自动迁移到工厂基线，向后兼容。
+
+> 人格文本 ≤400 字（对齐 `memory.add` 上限），作为 core 静态前缀注入 system，不污染 KV 缓存。
+> 重铸走 `replace_l0` 覆盖旧记录，不会在 L0 里堆一堆身份。
+
+## 五层结构
 
 | 层 | 文件 | 职责 | 依赖 |
 |---|---|---|---|
-| ① 12 情欲状态机 | `drives.py` | 七情五欲 12 维状态、基线、事件写入、时间衰减、孤独上涨、表达句 | 无（纯 stdlib + 本地 JSON） |
+| ① 12 情欲状态机 | `drives.py` | 七情五欲 12 维状态、可铸基线、事件写入、时间衰减、孤独上涨、表达句 | 无（纯 stdlib + 本地 JSON） |
 | ② 激素派生场 | `mood_field.py` | 12 维 → 6 激素 → PAD + 复合模式 + 体感句 | 无（纯计算、零 token） |
 | ③ 情绪脑 | `brain.py` | 通用 OpenAI 兼容软任务客户端，并发闸门、失败降级 | OpenAI 兼容端点 |
 | ④ 脑髓 C | `brain_marrow.py` | 只判"要不要干活"，不产内容、不碰工具，失败降级 False | 情绪脑 |
+| ⑤ 人格铸造 | `forge.py` | 性别+12 题问卷 → L0 身份 + 12 维基线；检测/试铸/落地/随机 | 注入式回调（经骨架总线读写 memory） |
 
 闭环：`on_request` 打分→写 12 维→派生体感注入 → `on_response` 轻微回落 → `mood_tick` 时间演化。
 
@@ -78,11 +102,12 @@ persona.start()   # 可选：启动后台 mood_tick 定时器（默认 120s）
 ## 自测
 
 ```bash
-python mods/persona/drives.py        # 12 维状态机
+python mods/persona/drives.py        # 12 维状态机（含自定义基线 + v2 迁移）
 python mods/persona/mood_field.py    # 激素派生
 python mods/persona/brain.py         # 情绪脑客户端
 python mods/persona/brain_marrow.py  # 脑髓 C
-python mods/persona/mod.py           # 整合闭环
+python mods/persona/forge.py         # 人格铸造（问卷→分布→组合）
+python mods/persona/mod.py           # 整合闭环 + 铸造工具
 ```
 
 全部零依赖、纯 stdlib，无需联网即可跑通。

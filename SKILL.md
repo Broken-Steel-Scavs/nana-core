@@ -38,7 +38,7 @@ python bootstrap.py          # 一条命令：网关 + 全部 7 个官方 MOD
 - 有真实 llama-server 时，先设 `CORE_BACKENDS='[{"name":"b0","url":"http://127.0.0.1:8080/v1"}]'` 再跑，就不会起 mock。
 - **mock 后端 / `examples/demo.py` 只是机制演示（假对话），绝不能当成"装好了"汇报**。没有真实模型时明确告诉用户"目前是演示模式"。
 - 端口冲突：改 `CORE_PORT`。
-- **验收**：`GET /capabilities` 显示 7 MOD / 31 工具才算全套装配完整。
+- **验收**：`GET /capabilities` 显示 7 MOD / 38 工具才算全套装配完整。
 
 ## 同款效果的诚实边界（防夸大）
 
@@ -67,7 +67,8 @@ curl -s -X POST http://127.0.0.1:8090/invoke \
 
 ### 常用工具速查
 
-- 记忆：`memory.add`（写）、`memory.recall`（召回）、`memory.status`
+- **首次启动先铸人格**：`persona.forge.check`（空则问主人"设定还是随机"）→ 随机用 `persona.forge.random`；设定用 `persona.forge.questions`（4 性别含阿帕奇彩蛋 + 12 情欲题）→ `persona.forge.preview`（给主人确认）→ `persona.forge.apply`（写 L0 + 12 维基线，重启不丢）。**别替主人选，先问**。
+- 记忆：`memory.add`（写）、`memory.recall`（召回）、`memory.status`、`memory.find_by_source`（查 L0 身份）、`memory.replace_l0`（覆盖式重铸 L0，不堆叠）
 - 遗忘：`memory.forget_preview`（**先预览**）→ `memory.groom`（执行归档/遗忘）→ `memory.forget`（按 id 删单条）→ `memory.decay`（固化衰减）。core 记忆免疫，绝不被遗忘。
 - 情绪：`persona.status`、`persona.needs_tool`、`persona.mood_tick`
 - 世界/工具/摘要：`world.seed`、`world.refresh`、`cloud.summarize`、`tools.audit`

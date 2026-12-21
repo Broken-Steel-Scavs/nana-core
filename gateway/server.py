@@ -98,9 +98,11 @@ def register_hook(name, fn):
 
 
 def register_service(name, fn):
-    """MOD 注册一个可被其它 MOD 通过骨架调用的服务（如 recall）。"""
-    if name in SERVICES:
-        SERVICES[name].append(fn)
+    """MOD 注册一个可被其它 MOD 通过骨架调用的服务（如 recall）。
+
+    服务名可以任意（如 'memory.replace_l0'）；首次注册时自动建桶。
+    """
+    SERVICES.setdefault(name, []).append(fn)
 
 
 # 兼容别名：记忆 MOD 用 register_recall_provider 语义更直观
@@ -134,6 +136,34 @@ def bus_recall(query, top_k=6, budget_chars=1000, aggregate="merge"):
         except Exception as e:
             sys.stderr.write("[service recall] %s: %s\n" % (fn, e))
     return out
+
+
+def bus_call(name, *args, **kwargs):
+    """通用服务调用：MOD 之间经骨架中转的任意能力（如 memory.replace_l0）。
+
+    按注册顺序调用所有 provider，聚合返回：字典 merge、列表 extend、其余取最后一个非 None。
+    没有 provider 时返回中性空值（dict/list/None 由调用方判定）。异常隔离，永不 500。
+    """
+    providers = SERVICES.get(name, [])
+    if not providers:
+        return {} if kwargs.get("expect") == "dict" else (
+            [] if kwargs.get("expect") == "list" else None)
+    kwargs.pop("expect", None)
+    merged = None
+    for fn in providers:
+        try:
+            r = fn(*args, **kwargs)
+            if r is None:
+                continue
+            if isinstance(r, dict) and isinstance(merged, dict):
+                merged.update(r)
+            elif isinstance(r, list) and isinstance(merged, list):
+                merged.extend(r)
+            else:
+                merged = r
+        except Exception as e:
+            sys.stderr.write("[service %s] %s: %s\n" % (name, fn, e))
+    return merged
 
 
 def capabilities_doc():

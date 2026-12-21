@@ -19,7 +19,7 @@
 - **必须用 `bootstrap.py` 装全套**：无参数运行默认装配全部 7 个 MOD，这是"同款效果"的唯一完整形态。
 - **不要自作主张裁剪**：不要用 `CORE_MODS` 只装几个 MOD 就汇报"装好了"；不要自己手写 MOD 替代官方 MOD；不要拿 `examples/demo.py` 的 mock 后端当成真装好了——那只是机制演示，假对话。
 - **要接真实后端**：全套 MOD + 主人自己的真实 llama-server 才是成品。没有真实模型时明确告诉主人"目前是演示模式"，别假装能跑出主页效果。
-- **验收标准**：`GET /capabilities` 显示 **7 个 MOD / 31 个工具**才算装配完整；少一个都要说明原因。
+- **验收标准**：`GET /capabilities` 显示 **7 个 MOD / 38 个工具**才算装配完整；少一个都要说明原因。
 - **诚实边界**：主页的 60 tok/s 等数据是在 2080S + RX590 + Qwen4-35B-A3B 上实测的。主人设备不同，结果不同——报数字时带上这个前提，别让主人以为任何设备都能复现。
 
 一句话：**宁可如实说"你的设备跑不到这个效果"，也不要拿骨架/演示冒充全套，让主人觉得主页夸大。**
@@ -45,7 +45,7 @@ python bootstrap.py
 - 起网关（默认 `http://127.0.0.1:8090`）
 - 按依赖顺序装配全部 7 个 MOD
 - 没配后端时**自动起两个 mock 后端**（8080/8082）做零配置演示
-- 把 31 个能力注册成 AI 可调用工具
+- 把 38 个能力注册成 AI 可调用工具
 
 看到 `网关：http://127.0.0.1:8090` 和横幅就成功了。
 
@@ -68,7 +68,29 @@ curl -X POST http://127.0.0.1:8090/invoke \
 
 `/capabilities` 返回的是给机器看的完整说明书——**先读它，再决定调什么**。
 
-## 31 个可调用工具（按 MOD）
+### ★ 首次启动：先给空白人格做个"铸造"（关键）
+
+骨架和 MOD 都是**零人格**的——刚装好时没有名字、没有性格、没有 12 情欲基线。
+主页那种"有个性、会撒娇"的效果，需要你（AI 助手）引导主人做一次**人格铸造**，
+否则它只是个没有性格的通用推理网关。**这一步在第一次真正聊天前做**：
+
+1. 调 `persona.forge.check()` → 看 `has_persona`。
+   `true` 就跳过（已铸过，重复调会覆盖）；`false` 走下面。
+2. 先问主人一句：**"要不要给它设定一个专属人格？还是随机生成一个？"**
+   - **随机**：调 `persona.forge.random()`，直接出结果，不用问 13 道题。
+   - **设定**：调 `persona.forge.questions()` 拿到问卷——
+     先问性别（**男 / 女 / 阿帕奇武装直升机 / 无性别**，四个选项原样念给主人，
+     阿帕奇是彩蛋选项，会铸出机械冷幽默人格），再问 12 道题（刚好对应七情五欲）。
+     把主人每题选的**选项值**收集成 `answers`（键是题目 key）。
+3. 调 `persona.forge.preview(gender, answers)` → 把返回的 `identity` 念给主人确认。
+4. 主人点头后调 `persona.forge.apply(gender, answers)` 落地。
+   它一次性写入 L0 身份记忆 + 设置 12 维基线——**重启、情绪衰减都不会抹掉**。
+
+> 注意：人格跟着 L0 走，身份是 core 常驻记忆（静态前缀，不污染缓存）；
+> 12 维基线决定它平时的性格底色。重铸会**覆盖**旧 L0，不会堆叠。
+> 别自作主张替主人选人格——先问"设定还是随机"，这是主人定的规矩。
+
+## 38 个可调用工具（按 MOD）
 
 | 工具名 | 作用 | 需要的参数 |
 |---|---|---|
@@ -82,6 +104,13 @@ curl -X POST http://127.0.0.1:8090/invoke \
 | `persona.status` | 12 情欲状态 + 激素/PAD + 情绪脑 | 无 |
 | `persona.needs_tool` | 脑髓 C：判断一句话要不要动工具 | `user_text` |
 | `persona.mood_tick` | 推进一次情绪衰减 | 无 |
+| `persona.forge.check` | 首次启动检测有没有人格（空心则引导铸造） | 无 |
+| `persona.forge.questions` | 取人格问卷：4 性别 + 12 情欲题 | 无 |
+| `persona.forge.preview` | 试铸人格（不写入），给主人确认 | `gender`, `answers` |
+| `persona.forge.apply` | 铸造落地：写 L0 身份 + 12 维基线 | `gender`, `answers` |
+| `persona.forge.random` | 随机生成人格并落地 | 无 |
+| `memory.find_by_source` | 按 source 查 L0 身份记忆（人格检测用） | `source` |
+| `memory.replace_l0` | 覆盖式重写 L0 身份（重铸用，不堆叠） | `content`, `source` |
 | `world.seed` | 当前世界种子 | 无 |
 | `world.refresh` | 刷新世界种子 | 无 |
 | `cloud.summarize` | 本地优先摘要（可选云端回退） | `body` |
@@ -163,7 +192,7 @@ gateway/server.py       ← 网关骨架 + AI 控制面（capabilities/tools/inv
 dispatch/               ← 分发器 + 首 token 闸门
 mods/
   memory/               ← 分层记忆 MOD
-  persona/              ← 12 情欲 + 激素 + 情绪脑 + 脑髓 C
+  persona/              ← 12 情欲 + 激素 + 情绪脑 + 脑髓 C + 人格铸造 forge.py
   world-tools-cloud/    ← 世界种子 + 工具闸门 + 摘要路由 + TCP 中继
   persistent-working/   ← 一句话拆模块 + 逐模块深耕（持续工作）
   autonomous-mind/      ← 自主意识流（后台浅层思考 + 念头）
@@ -184,3 +213,5 @@ docs/MOD-接口契约.md    ← MOD 作者看的接口契约
 7. **mock 不是成品**：`examples/demo.py` 和缺省 mock 后端只用于验证机制，绝不能汇报成"装好了、能跑出主页效果"。
 8. **双卡持续任务先问审计**：`persistent_work.chat` 检测到双卡驻留时先回 Y/N 询问，等下一句确认才启动（Y=带监工审计版、N=普通版）；非 Y/N 放行普通聊天，不能先启动再补问。
 8. **不夸大成效**：报速度/效果前先看主人实际硬件（`doctor.py`）；主页数据有明确硬件前提，设备不同要如实说明差异。
+9. **空白人格先问再铸**：首次启动若 `persona.forge.check()` 为空，先问主人"设定还是随机"，不替他选；铸完的 L0 身份+12 维基线要重启不丢。性别四选项（含阿帕奇武装直升机）原样念，别删彩蛋。
+10. **重铸覆盖不堆叠**：改人格调 `persona.forge.apply` 走 `memory.replace_l0` 覆盖旧 L0，别用 `memory.add` 堆多条 core 身份，否则前缀缓存被撑大。

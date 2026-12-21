@@ -115,7 +115,22 @@ def _clamp(v, lo=0, hi=100):
 
 
 def default_state():
-    return {"values": dict(BASELINE), "updated_at": 0.0, "version": 2}
+    # `baseline` is the persona's per-character resting point. relax()/decay()
+    # regress toward THIS, not the module-wide BASELINE, so a forged persona
+    # keeps its shape. Old state files (no `baseline`) fall back to BASELINE.
+    return {"values": dict(BASELINE), "baseline": dict(BASELINE),
+            "updated_at": 0.0, "version": 3}
+
+
+def _clean_values(raw, fallback):
+    """Clamp a dict of drive values to KEYS, filling gaps from `fallback`."""
+    clean = {}
+    for k in KEYS:
+        try:
+            clean[k] = _clamp((raw or {}).get(k, fallback[k]))
+        except Exception:  # noqa: BLE001
+            clean[k] = fallback[k]
+    return clean
 
 
 class Drives:
@@ -135,16 +150,12 @@ class Drives:
             try:
                 with open(self.path, "r", encoding="utf-8") as f:
                     d = json.load(f)
-                vals = d.get("values", {})
-                clean = {}
-                for k in KEYS:
-                    try:
-                        clean[k] = _clamp(vals.get(k, BASELINE[k]))
-                    except Exception:  # noqa: BLE001
-                        clean[k] = BASELINE[k]
-                self.state = {"values": clean,
+                # v2 had no baseline: treat module BASELINE as that persona's base.
+                base = _clean_values(d.get("baseline"), BASELINE)
+                vals = _clean_values(d.get("values"), base)
+                self.state = {"values": vals, "baseline": base,
                               "updated_at": float(d.get("updated_at", 0.0) or 0.0),
-                              "version": 2}
+                              "version": 3}
             except Exception as ex:  # noqa: BLE001
                 self.state = default_state()
                 self.log("[drives] load failed, using baseline: %s" % ex)
@@ -170,14 +181,34 @@ class Drives:
         with self._lock:
             return dict(self.state["values"])
 
+    def baseline(self):
+        """This persona's resting point (falls back to module BASELINE)."""
+        with self._lock:
+            return dict(self.state.get("baseline") or BASELINE)
+
     def brief(self):
         """Compact one-line snapshot for prompts."""
         vals = self.values()
         return ", ".join("%s=%d" % (k, vals[k]) for k in KEYS)
 
     def deviations(self):
-        vals = self.values()
-        return {k: vals[k] - BASELINE[k] for k in KEYS}
+        vals, base = self.values(), self.baseline()
+        return {k: vals[k] - base[k] for k in KEYS}
+
+    def set_baseline(self, values, reset=True):
+        """Forge a persona: set its resting point and (optionally) snap current
+        values onto it so the new character starts exactly at the designed shape.
+        Unknown keys are ignored; values are clamped 0..100.
+        """
+        applied = {}
+        with self._lock:
+            base = _clean_values(values, self.state.get("baseline") or BASELINE)
+            self.state["baseline"] = base
+            if reset:
+                self.state["values"] = dict(base)
+            self.state["updated_at"] = time.time()
+            applied = dict(base)
+        return applied
 
     # ---- mutations ----
     def apply_deltas(self, deltas):
@@ -205,13 +236,14 @@ class Drives:
         return applied
 
     def relax(self, rate=None):
-        """Light per-turn regression toward baseline; return applied."""
+        """Light per-turn regression toward THIS persona's baseline; return applied."""
         rate = RELAX_RATE if rate is None else rate
         applied = {}
         with self._lock:
+            base = self.state.get("baseline") or BASELINE
             for k in KEYS:
                 cur = self.state["values"][k]
-                step = int(round((BASELINE[k] - cur) * rate))
+                step = int(round((base[k] - cur) * rate))
                 if step == 0:
                     continue
                 new = _clamp(cur + step)
@@ -238,9 +270,10 @@ class Drives:
                 lonely = min(1.0, span)
         applied = {}
         with self._lock:
+            pbase = self.state.get("baseline") or BASELINE
             for k in KEYS:
                 cur = self.state["values"][k]
-                base = BASELINE[k]
+                base = pbase[k]
                 target = base + int(round(LONELY_GAIN.get(k, 0) * lonely))
                 diff = target - cur
                 if diff == 0:
@@ -272,7 +305,7 @@ class Drives:
         for threshold, text in d["express"]:
             if v >= threshold:
                 return text
-        return d["lo"] if v < BASELINE[key] else ""
+        return d["lo"] if v < self.baseline()[key] else ""
 
     def section(self):
         """Full persona-mood section for prompt injection (generic wording)."""
@@ -284,8 +317,8 @@ class Drives:
 
     def status(self):
         return {"dimensions": len(DIMS), "emotions": 7, "desires": 5,
-                "baseline": BASELINE, "path": self.path,
-                "updated_at": self.state["updated_at"]}
+                "baseline": self.baseline(), "factory_baseline": BASELINE,
+                "path": self.path, "updated_at": self.state["updated_at"]}
 
 
 if __name__ == "__main__":
@@ -308,5 +341,20 @@ if __name__ == "__main__":
         assert d2.values()["joy"] < 35 + MAX_STEP
         prom = d2.prominent()
         assert prom and prom[0][0] == "joy"
-        print("12 drives:", len(d2.values()), "| prominent:", prom[:2])
+        # forge a persona: custom baseline survives relax + reload (v3)
+        d2.set_baseline({"joy": 70, "anger": 2})
+        assert d2.values()["joy"] == 70 and d2.baseline()["joy"] == 70
+        d2.apply_deltas({"joy": 20})
+        d2.relax(rate=0.5)
+        assert d2.values()["joy"] > 60, "relax must regress toward forged base (70), not 35"
+        d2.save()
+        d3 = Drives(path=p).load()
+        assert d3.baseline()["joy"] == 70 and d3.baseline()["anger"] == 2
+        # v2 migration: old state without `baseline` still loads fine
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"values": {"joy": 44}, "updated_at": 1.0, "version": 2}, f)
+        d4 = Drives(path=p).load()
+        assert d4.baseline()["joy"] == BASELINE["joy"]
+        assert d4.values()["joy"] == 44
+        print("12 drives:", len(d3.values()), "| forged joy base:", d3.baseline()["joy"])
         print("DRIVES SELF-CHECK OK")
