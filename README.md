@@ -20,7 +20,7 @@
 >
 > **为什么反复强调"全套 MOD"**：`bootstrap.py` 不带参数时默认装全部 7 个 MOD，这就是"同款效果"的完整形态；骨架本身是**零人格**的网关，只跑骨架会得到一个"能对话但没有记忆、没有人格"的空壳。`CORE_MODS` 裁剪、mock 后端、自己手搓的 MOD 都跑不出同款效果，也不是本项目承诺的效果——请别把演示当成品。硬件和模型不同，具体表现会有差异，主页数据是在 2080S + RX590 + Qwen4-35B-A3B 上实测的。
 
-<video src="assets/pelican_bicycle.mp4" controls width="600" poster=""><em>演示视频：pelican on a bicycle（10s）</em></video>
+[![演示视频：pelican on a bicycle（10s）](assets/pelican_bicycle_poster.png)](assets/pelican_bicycle.mp4) —— 点击封面图播放原始 MP4（GitHub 不支持直接嵌 `<video>`，故用封面图 + 链接）。
 
 一个 OpenAI 兼容的推理网关骨架。**单卡 / 多卡通吃**，核心能力是会话亲和分发 + 首 token 闸门调度。人格、记忆、情绪、持续工作等能力以 MOD 形式挂载，骨架本身不含任何人格数据。
 

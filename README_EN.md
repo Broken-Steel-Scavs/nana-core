@@ -20,7 +20,7 @@
 >
 > **Why the insistence on "full MOD set"**: `bootstrap.py` with no arguments installs all 7 MODs by default — that is the complete form behind the "same experience" claim. The skeleton alone is a **persona-free** gateway: running only it gives you a "can chat but has no memory and no persona" shell. `CORE_MODS` trimming, mock backends, and hand-written MODs do not reproduce the advertised experience and are not what this project promises. Results vary with hardware and model; the numbers on the home page were measured on 2080S + RX590 + Qwen4-35B-A3B.
 
-<video src="assets/pelican_bicycle.mp4" controls width="600"></video>
+[![Demo video: pelican on a bicycle (10s)](assets/pelican_bicycle_poster.png)](assets/pelican_bicycle.mp4) — click the thumbnail to play the original MP4 (GitHub does not render `<video>` in READMEs, so a poster + link is used).
 
 An OpenAI-compatible inference gateway skeleton. **Single-GPU / multi-GPU alike** — its core is session-affinity dispatch plus a first-token gate. Persona, memory, emotion and persistent working attach as MODs; the skeleton itself contains no persona data.
 

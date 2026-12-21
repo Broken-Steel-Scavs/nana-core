@@ -60,3 +60,9 @@ _trash_*
 .env
 active-model.txt
 active-ctx.txt
+
+# ===== 演示素材封面（GitHub README 不支持 <video>，用封面图 + 链接展示）=====
+!assets/pelican_bicycle_poster.png
+
+# ===== WorkBuddy 本地元数据 / 定时任务记录（不进仓库）=====
+.workbuddy/
