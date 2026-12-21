@@ -37,13 +37,15 @@ sys.path.insert(0, ROOT)
 
 # 装配顺序 = 依赖顺序（被依赖的先装）。名字用目录名。
 ORDER = [
-    "memory", "persona", "world-tools-cloud",
+    "memory", "persona", "self-core", "fs-vault", "world-tools-cloud",
     "persistent-working", "autonomous-mind", "desktop-panel", "cpu-only",
 ]
 # 目录名 -> (构造类, 特殊构造参数生成器)
 CLASS = {
     "memory": "MemoryMod",
     "persona": "PersonaMod",
+    "self-core": "SelfCoreMod",
+    "fs-vault": "FsVaultMod",
     "world-tools-cloud": "WorldToolsCloudMod",
     "persistent-working": "PersistentThinkingMod",
     "autonomous-mind": "AutonomousMindMod",
@@ -138,6 +140,25 @@ def assemble(mods=None, log=None):
                     "memory.find_by_source", src, expect="dict"),
                 replace_l0=lambda content, src: server.bus_call(
                     "memory.replace_l0", content, src, expect="dict"),
+            )
+        elif d == "self-core":
+            # Self narrative reads memory via the skeleton bus (no direct import).
+            # Actors / seed_name stay configurable; no persona data bundled.
+            kw = dict(
+                recall_fn=lambda q, k, b, c: server.bus_call(
+                    "memory.snapshot", expect="list"),
+                register_hook=server.register_hook,
+            )
+        elif d == "fs-vault":
+            # Disabled by default: file tools need explicit drive whitelist;
+            # creation drawer needs explicit root. Never open write access silently.
+            drives = [x.strip().upper() for x in os.environ.get("CORE_FS_DRIVES", "").split(",") if x.strip()]
+            kw = dict(
+                allowed_drives=drives or None,
+                system_drive=os.environ.get("CORE_FS_SYSTEM_DRIVE", "C"),
+                vault_root=os.environ.get("CORE_FS_VAULT") or None,
+                log_path=os.environ.get("CORE_FS_LOG") or os.path.join(
+                    os.path.join(ROOT, "mods", "fs-vault", ".state"), "fs-audit.log"),
             )
         elif d == "world-tools-cloud":
             kw = dict(register_hook=server.register_hook)

@@ -12,13 +12,13 @@
 >
 > ```
 > 帮我装 nana-core，仓库在 https://github.com/Broken-Steel-Scavs/nana-core 。我完全不懂技术，也不会用 GitHub。
-> 请严格照仓库的 AGENTS.md / SKILL.md 做：用 python bootstrap.py 一次装配全部 7 个官方 MOD（人格/记忆/情绪/桌面/整合/持续工作/意识流），
+> 请严格照仓库的 AGENTS.md / SKILL.md 做：用 python bootstrap.py 一次装配全部 9 个官方 MOD（人格/记忆/情绪/桌面/整合/持续工作/意识流），
 > 不要只跑裸骨架，不要自己手写 MOD 或改 CORE_MODS 裁剪，不要拿 examples/demo.py 的 mock 后端当成装好了。
 > 要跑出和项目主页同款的效果（有记忆、有人格、能持续工作），必须装全套 MOD 并接我自己的真实模型/后端。
-> 你负责 clone、体检（doctor.py）、装全套、启动、验证（GET /capabilities 看到 7 个 MOD 和 38 个工具才算成功），最后告诉我怎么跟它说话。
+> 你负责 clone、体检（doctor.py）、装全套、启动、验证（GET /capabilities 看到 9 个 MOD 和 66 个工具才算成功），最后告诉我怎么跟它说话。
 > ```
 >
-> **为什么反复强调"全套 MOD"**：`bootstrap.py` 不带参数时默认装全部 7 个 MOD，这就是"同款效果"的完整形态；骨架本身是**零人格**的网关，只跑骨架会得到一个"能对话但没有记忆、没有人格"的空壳。`CORE_MODS` 裁剪、mock 后端、自己手搓的 MOD 都跑不出同款效果，也不是本项目承诺的效果——请别把演示当成品。硬件和模型不同，具体表现会有差异，主页数据是在 2080S + RX590 + Qwen4-35B-A3B 上实测的。
+> **为什么反复强调"全套 MOD"**：`bootstrap.py` 不带参数时默认装全部 9 个 MOD，这就是"同款效果"的完整形态；骨架本身是**零人格**的网关，只跑骨架会得到一个"能对话但没有记忆、没有人格"的空壳。`CORE_MODS` 裁剪、mock 后端、自己手搓的 MOD 都跑不出同款效果，也不是本项目承诺的效果——请别把演示当成品。硬件和模型不同，具体表现会有差异，主页数据是在 2080S + RX590 + Qwen4-35B-A3B 上实测的。
 
 [![演示视频：pelican on a bicycle（10s）](assets/pelican_bicycle_poster.png)](assets/pelican_bicycle.mp4) —— 点击封面图播放原始 MP4（GitHub 不支持直接嵌 `<video>`，故用封面图 + 链接）。
 
@@ -103,12 +103,14 @@ nana-core/
 ├── gateway/          # 骨架：网关主入口、上下文预算、SSE 续写、AI 控制面
 ├── dispatch/         # 分发器：亲和、队列、首 token 闸门
 ├── mods/             # 可选 MOD（全部已实现）
-│   ├── persona/      # 人格 MOD：12 情欲状态机 + 激素派生 + 情绪脑 + 脑髓 C + 人格铸造 forge
-│   ├── memory/       # 记忆 MOD：L0/L1/L2 分层 + BM25 召回 + recall 服务
+│   ├── persona/      # 人格 MOD：12 情欲 + 激素 + 情绪脑 + 脑髓 C + 铸造 + 情绪三路 + 性格账本 + 人格底色
+│   ├── memory/       # 记忆 MOD：L0/L1/L2 分层 + BM25 召回 + recall 服务 + snapshot
+│   ├── self-core/            # 自我核心 MOD：识别脑（归因）+ 自我内核（记忆蒸馏"我是谁"）
+│   ├── fs-vault/             # 文件工具 MOD：路径红线 + 审计 + 沙箱创作抽屉（默认禁用）
 │   ├── desktop-panel/        # 桌面组件 MOD：本地控制端点 + token 鉴权 + 分离式启动
 │   ├── world-tools-cloud/    # 整合 MOD：世界种子 + 工具闸门 + 摘要路由 + TCP 中继
 │   ├── persistent-working/  # 持续工作 MOD：规划拆模块 + 逐模块深耕 + 双卡监工
-│   ├── autonomous-mind/     # 自主意识流 MOD：后台浅层思考 + 念头注入 + 忙则让位
+│   ├── autonomous-mind/     # 自主意识流 MOD：后台思考 + 念头注入 + 去幻觉守门
 │   └── cpu-only/            # 纯 CPU MOD：无显卡探测 + 启动方案 + 降级建议
 ├── assets/           # 演示素材（pelican_bicycle.mp4）
 ├── examples/         # 零依赖演示：mock_backend.py + demo.py（一键跑通全链路）
@@ -120,12 +122,14 @@ nana-core/
 
 ## MOD 接口契约
 
-骨架通过钩子总线与 MOD 交互，MOD 之间不直接 import，依赖由骨架中转。钩子（`on_request`/`on_first_token`/`on_response`/`mood_tick`）负责"按序改写/通知"；服务总线（`register_service` / `bus_recall`）负责"能力提供与查询"——记忆 MOD 提供 `recall`，人格 MOD 经骨架读取。持续工作 MOD 是独立服务型，不挂钩子、不读 `recall`。详见 `docs/MOD-接口契约.md`。
+骨架通过钩子总线与 MOD 交互，MOD 之间不直接 import，依赖由骨架中转。钩子（`on_request`/`on_first_token`/`on_response`/`mood_tick`/`on_tool_call`/`on_tool_result`/`on_session_start`）负责"按序改写/通知"；服务总线（`register_service` / `bus_recall` / `bus_call`）负责"能力提供与查询"——记忆 MOD 提供 `recall`/`snapshot`，人格 MOD 经骨架读取。持续工作 MOD 是独立服务型，不挂钩子、不读 `recall`。骨架还内置 `system_prompt_split`（把 `[[DYNAMIC]]` 动态段从 system 移到 user 尾，保前缀缓存）与 `/v1/thinking` SSE 事件（前端按 `X-Nana-Req-Id` 订阅动画），均可用环境变量关闭。详见 `docs/MOD-接口契约.md`。
 
 ### 已实现 MOD
 
-- **人格 MOD**（`mods/persona/`）：七情五欲 12 维状态机 → 6 激素 → PAD/复合模式 → 情绪脑 → 脑髓 C → **人格铸造 forge**。仓库零角色数据：首次启动由 AI 助手引导主人做一次铸造——先问"设定还是随机"，设定走性别四选一（含阿帕奇武装直升机彩蛋）+ 12 题七情五欲问卷，组合生成后写进 L0 身份 + 12 维基线（重启/衰减不丢）。默认情绪脑走本地网关（零 key），**建议配一个免费在线源**（如智谱 GLM-4-Flash）降低延迟、不占逻辑脑推理槽。详见 `mods/persona/README.md`。
-- **记忆 MOD**（`mods/memory/`）：L0 常驻（进 system 静态前缀）+ L1 话题召回（进 user 动态尾）+ L2 归档；SQLite + bigram 倒排 + BM25，零真实数据。作为 `recall` 服务 provider，人格 MOD 经骨架 `bus_recall()` 中转读取，互不 import。详见 `mods/memory/README.md`。
+- **人格 MOD**（`mods/persona/`）：七情五欲 12 维状态机 → 6 激素 → PAD/复合模式 → 情绪脑 → 脑髓 C → **人格铸造 forge**。仓库零角色数据：首次启动由 AI 助手引导主人做一次铸造——先问"设定还是随机"，设定走性别四选一（含阿帕奇武装直升机彩蛋）+ 12 题七情五欲问卷，组合生成后写进 L0 身份 + 12 维基线（重启/衰减不丢）。另含**情绪三路**（路A原话打分/路B语气曲解带护栏/严格工具闸门）、双脑分流、字数罢工、**性格账本**（经历渐变形塑 6 条性格轴）、**人格底色**（裸脑归纳账本成画像）、弱信号识别、模型在线时钟——全是零 token 或本地脑。默认情绪脑走本地网关（零 key），**建议配一个免费在线源**（如智谱 GLM-4-Flash）降低延迟、不占逻辑脑推理槽。详见 `mods/persona/README.md`。
+- **自我核心 MOD**（`mods/self-core/`）：识别脑（判断"谁做了某事"，零 token 纯规则，认不出就 unknown、绝不默认扣用户）+ 自我内核（从记忆蒸馏第一人称"我是谁"，签名缓存、只读记忆）。角色词典/锚点句全部可配，不捆绑任何人格数据。详见 `mods/self-core/README.md`。
+- **文件工具 MOD**（`mods/fs-vault/`）：盘符白名单内的读写/列举/建删改名，系统盘永不碰、网络路径/device path/`..` 穿越全拒，每次操作留审计日志（"改了能查证"）；可选沙箱创作抽屉（写文本/程序化画图，PIL 可选）。**默认禁用**，不配 `CORE_FS_DRIVES`/`CORE_FS_VAULT` 就不碰磁盘，不擅自开放写权限。详见 `mods/fs-vault/README.md`。
+- **记忆 MOD**（`mods/memory/`）：L0 常驻（进 system 静态前缀）+ L1 话题召回（进 user 动态尾）+ L2 归档；SQLite + bigram 倒排 + BM25，零真实数据。作为 `recall` 服务 provider，人格 MOD 经骨架 `bus_recall()` 中转读取，互不 import。`snapshot` 服务供自我内核读全量。详见 `mods/memory/README.md`。
 - **桌面组件 MOD**（`mods/desktop-panel/`）：只绑 127.0.0.1 + token 鉴权的本地控制端点，动作派发回调（GUI 应用自行投递到 UI 线程），分离式进程启动器（绕开会话 job object 被杀）。纯框架，不含任何 UI 皮肤/真实按钮。详见 `mods/desktop-panel/README.md`。
 - **整合 MOD**（`mods/world-tools-cloud/`）：四个独立工具整合——世界种子供料（离线好奇库 + 可选联网过滤）、工具分级闸门（按描述标记识别重型工具、按需裁剪、fail-safe）+ 行为审计、本地优先摘要路由（云端可选回退、绝不崩压缩）、协议无关 TCP 中继（HTTP/SSE/WS 透传）。详见 `mods/world-tools-cloud/README.md`。
 - **持续工作 MOD**（`mods/persistent-working/`）：一句话目标 → 连拆 2 轮 + 第 3 轮校验出模块清单 → 逐模块循环深耕（每轮做一处、报 READY/MORE，READY 只切模块、绝不全局结束）；停止权只在 `stop()`/预算/轮次上限。**单卡**工作脑串行、不挂监工；**双卡**工作脑 + 独立监工脑两会话分卡、目检结论回灌。全部推理经网关，不直连后端。详见 `mods/persistent-working/README.md`。
@@ -163,7 +167,7 @@ curl -X POST http://127.0.0.1:8090/invoke -H "Content-Type: application/json" \
   -d '{"tool":"memory.add","arguments":{"content":"主人喜欢喝茶","category":"core"}}'
 ```
 
-骨架的 **AI 控制面**有三个端点：`/capabilities`（能力全景）、`/tools`（标准工具数组）、`/invoke`（统一调用）。每个 MOD 声明 `ai_tools()`，共 **38 个工具**注册到骨架。AI 助手读 `AGENTS.md` 后即可 autonomous 发现并调用全部能力，无需读源码。有真实后端时设 `CORE_BACKENDS` 即不再起 mock；`CORE_MODS` 可只装指定 MOD。
+骨架的 **AI 控制面**有三个端点：`/capabilities`（能力全景）、`/tools`（标准工具数组）、`/invoke`（统一调用）。每个 MOD 声明 `ai_tools()`，共 **66 个工具**注册到骨架。AI 助手读 `AGENTS.md` 后即可 autonomous 发现并调用全部能力，无需读源码。有真实后端时设 `CORE_BACKENDS` 即不再起 mock；`CORE_MODS` 可只装指定 MOD。
 
 ## 快速开始
 
@@ -177,6 +181,8 @@ python examples/demo.py
 
 想看人格 MOD 怎么随对话演化 12 情欲状态：`python examples/demo_persona.py`（正面/负面两句，打印 joy/affection/yearning/sorrow 的变化）。
 想看新用户怎么从空白拿到人格：`python examples/demo_persona_forge.py`（检测空白→问卷→试铸→落地→重铸覆盖→重启持久化，全程临时目录）。
+想看人格演化与情绪三路：`python examples/demo_persona_evolution.py`（打分写回/语气曲解/工具闸门/性格账本/人格底色/去幻觉，假脑零 token）。
+想看自我核心与文件工具：`python examples/demo_self_fs.py`（识别脑归因/记忆蒸馏自我段/路径红线/审计/沙箱抽屉，临时目录隔离）。
 
 想看记忆 MOD 的 L0/L1 分层注入与召回中转：`python examples/demo_memory.py`（预置几条记忆，打印注入到 system 的 L0、追加到 user 的 L1，以及经骨架 `bus_recall()` 的命中）。
 

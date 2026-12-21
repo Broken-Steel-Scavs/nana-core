@@ -1,0 +1,20 @@
+{
+  "name": "fs-vault",
+  "version": "0.1.0",
+  "description": "File vault MOD: audited file tools (read/write/list/mkdir/delete/rename) with a hard drive whitelist (system drive never touched, UNC/device/.. traversal blocked) + an optional sandboxed private creation drawer with programmatic drawing. Disabled by default; zero token, pure stdlib.",
+  "type": "bundle",
+  "hooks": [],
+  "provides": ["file-tools", "creation-drawer"],
+  "requires": [],
+  "entry": "mod.py",
+  "config": {
+    "CORE_FS_DRIVES": "comma-separated allowed drive letters (e.g. D,G). File tools disabled if empty.",
+    "CORE_FS_SYSTEM_DRIVE": "protected system drive letter (default C)",
+    "CORE_FS_VAULT": "private creation drawer root path. Drawer disabled if empty.",
+    "CORE_FS_LOG": "audit log path (default <mod>/.state/fs-audit.log)"
+  },
+  "submodules": {
+    "fs.py": "FileVault.resolve()/read()/write()/list_dir()/mkdir()/delete()/rename()/run()",
+    "vault.py": "Vault.write_text()/draw_image()/list_files()/status() — sandboxed, PIL optional"
+  }
+}

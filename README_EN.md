@@ -15,10 +15,10 @@
 > Do NOT run the bare skeleton alone, do NOT hand-write your own MODs or use CORE_MODS to trim the set,
 > and do NOT treat examples/demo.py's mock backend as a real install.
 > To get the same experience shown on the project home page — memory, persona, persistent work — you must install the full MOD set AND connect my own real model/backend.
-> Handle cloning, the doctor.py check, full install, startup and verification yourself (success = GET /capabilities shows 7 MODs and 38 tools), then tell me how to talk to it.
+> Handle cloning, the doctor.py check, full install, startup and verification yourself (success = GET /capabilities shows 9 MODs and 66 tools), then tell me how to talk to it.
 > ```
 >
-> **Why the insistence on "full MOD set"**: `bootstrap.py` with no arguments installs all 7 MODs by default — that is the complete form behind the "same experience" claim. The skeleton alone is a **persona-free** gateway: running only it gives you a "can chat but has no memory and no persona" shell. `CORE_MODS` trimming, mock backends, and hand-written MODs do not reproduce the advertised experience and are not what this project promises. Results vary with hardware and model; the numbers on the home page were measured on 2080S + RX590 + Qwen4-35B-A3B.
+> **Why the insistence on "full MOD set"**: `bootstrap.py` with no arguments installs all 9 MODs by default — that is the complete form behind the "same experience" claim. The skeleton alone is a **persona-free** gateway: running only it gives you a "can chat but has no memory and no persona" shell. `CORE_MODS` trimming, mock backends, and hand-written MODs do not reproduce the advertised experience and are not what this project promises. Results vary with hardware and model; the numbers on the home page were measured on 2080S + RX590 + Qwen4-35B-A3B.
 
 [![Demo video: pelican on a bicycle (10s)](assets/pelican_bicycle_poster.png)](assets/pelican_bicycle.mp4) — click the thumbnail to play the original MP4 (GitHub does not render `<video>` in READMEs, so a poster + link is used).
 
@@ -103,12 +103,14 @@ nana-core/
 ├── gateway/          # skeleton: server, context budget, SSE continuation, AI control plane
 ├── dispatch/         # dispatcher: affinity, queue, first-token gate
 ├── mods/             # optional MODs (all implemented)
-│   ├── persona/      # persona MOD: 12-drive state machine + hormones + emotion brain + brain-marrow C + persona forge
-│   ├── memory/       # memory MOD: L0/L1/L2 layering + BM25 recall + recall service
+│   ├── persona/      # persona MOD: 12 drives + hormones + emotion brain + marrow C + forge + emotion routes + disposition + baseline
+│   ├── memory/       # memory MOD: L0/L1/L2 layering + BM25 recall + recall service + snapshot
+│   ├── self-core/            # self-core MOD: recognition brain (who did it) + self narrative distilled from memory
+│   ├── fs-vault/             # file vault MOD: path whitelist + audit + sandboxed creation drawer (disabled by default)
 │   ├── desktop-panel/        # desktop-panel MOD: loopback control endpoint + token auth + detached launch
 │   ├── world-tools-cloud/    # bundle MOD: world seed + tool gate + summary router + TCP relay
 │   ├── persistent-working/  # persistent-working MOD: plan→split modules→deepen + dual-GPU watchdog
-│   ├── autonomous-mind/     # autonomous-mind MOD: background shallow thinking + thought injection + yield when busy
+│   ├── autonomous-mind/     # autonomous-mind MOD: background thinking + thought injection + de-hallucination guard
 │   └── cpu-only/            # CPU-only MOD: no-GPU probe + launch plan + model fallback
 ├── assets/           # demo media (pelican_bicycle.mp4)
 ├── examples/         # zero-dependency demos: mock_backend.py + demo.py
@@ -120,12 +122,14 @@ nana-core/
 
 ## MOD Interface Contract
 
-The skeleton talks to MODs through a hook bus; MODs never import each other, all dependencies are routed through the skeleton. Hooks (`on_request`/`on_first_token`/`on_response`/`mood_tick`) handle ordered rewrite/notify; the service bus (`register_service` / `bus_recall`) handles capability provision and queries — the Memory MOD provides `recall`, consumed by the Persona MOD through the skeleton. The persistent-working MOD is a standalone service: no hooks, no `recall`. See `docs/MOD-接口契约.md` (Chinese).
+The skeleton talks to MODs through a hook bus; MODs never import each other, all dependencies are routed through the skeleton. Hooks (`on_request`/`on_first_token`/`on_response`/`mood_tick`/`on_tool_call`/`on_tool_result`/`on_session_start`) handle ordered rewrite/notify; the service bus (`register_service` / `bus_recall` / `bus_call`) handles capability provision and queries — the Memory MOD provides `recall`/`snapshot`, consumed by the Persona and Self-core MODs through the skeleton. The skeleton also ships `system_prompt_split` (moves `[[DYNAMIC]]` segments from system to the user tail to preserve prefix cache) and a `/v1/thinking` SSE stream (frontends subscribe by `X-Nana-Req-Id`), both switchable via env vars. The persistent-working MOD is a standalone service: no hooks, no `recall`. See `docs/MOD-接口契约.md` (Chinese).
 
 ### Implemented MODs
 
-- **Persona MOD** (`mods/persona/`): 12-drive state machine (7 emotions + 5 desires) → 6 hormones → PAD/compound modes → emotion brain → brain-marrow C → **persona forge**. Zero bundled persona data, pure stdlib: on first launch the AI assistant asks the owner "customize or randomize?" — customize = gender pick (four options incl. the Apache-helicopter easter egg) + 12 questions mapped 1:1 to the seven emotions/five desires; the result is written to an L0 identity + 12-drive baseline (survives restarts and decay). The emotion brain defaults to the local gateway (no key); **a free cloud source is recommended** (e.g. Zhipu GLM-4-Flash) to cut latency and avoid occupying the logic brain's inference slot. See `mods/persona/README.md`.
-- **Memory MOD** (`mods/memory/`): L0 always-on (injected into system prefix) + L1 topic recall (injected into the user tail) + L2 archive; SQLite + bigram inverted index + BM25, zero real data. Acts as the `recall` service provider — the Persona MOD reads via the skeleton's `bus_recall()`, never import directly. See `mods/memory/README.md`.
+- **Persona MOD** (`mods/persona/`): 12-drive state machine (7 emotions + 5 desires) → 6 hormones → PAD/compound modes → emotion brain → brain-marrow C → **persona forge**. Zero bundled persona data, pure stdlib: on first launch the AI assistant asks the owner "customize or randomize?" — customize = gender pick (four options incl. the Apache-helicopter easter egg) + 12 questions mapped 1:1 to the seven emotions/five desires; the result is written to an L0 identity + 12-drive baseline (survives restarts and decay). It also ships **emotion routes** (route A original-text scoring, route B guarded mood twists, a strict tool gate), dual-brain chit-chat routing, word-count/refusal limits, a **character ledger** (experiences gradually reshape 6 personality axes), a **personality baseline** (plain brain summarizes the ledger into a clear portrait), weak-signal recognition, and a model-online clock — all zero-token or local-brain. The emotion brain defaults to the local gateway (no key); **a free cloud source is recommended** (e.g. Zhipu GLM-4-Flash) to cut latency and avoid occupying the logic brain's inference slot. See `mods/persona/README.md`.
+- **Self-core MOD** (`mods/self-core/`): recognition brain (who did something — zero-token rule based, `unknown` when unclear, never defaults to the user) + self narrative (a first-person "who I am" distilled from memory, signature-cached, read-only). Actor dictionaries and anchor lines are configurable; no persona data bundled. See `mods/self-core/README.md`.
+- **File-vault MOD** (`mods/fs-vault/`): read/write/list/mkdir/delete/rename within a drive whitelist — the system drive is never touched, UNC/device paths/`..` traversal all blocked, every operation audited ("said I changed it" can be verified). Optional sandboxed creation drawer (write text / programmatic drawing, PIL optional). **Disabled by default** — without `CORE_FS_DRIVES`/`CORE_FS_VAULT` it never touches disk. See `mods/fs-vault/README.md`.
+- **Memory MOD** (`mods/memory/`): L0 always-on (injected into system prefix) + L1 topic recall (injected into the user tail) + L2 archive; SQLite + bigram inverted index + BM25, zero real data. Acts as the `recall` service provider — the Persona and Self-core MODs read via the skeleton bus, never import directly. `snapshot` exposes the full store for derived views. See `mods/memory/README.md`.
 - **Desktop-panel MOD** (`mods/desktop-panel/`): loopback-only (127.0.0.1) token-authenticated local control endpoint, action dispatch callback (GUI apps marshal to their UI thread themselves), and a detached process launcher (survives session job-object teardown). Framework only — no UI skin, no real buttons. See `mods/desktop-panel/README.md`.
 - **World-tools-cloud MOD** (`mods/world-tools-cloud/`): four independent utilities bundled — world-seed feeder (offline curiosity + optional filtered online refresh), tiered tool gate (identify heavy tools by description markers, prune on demand, fail-safe) + action audit, local-first summarization router (optional cloud fallback, never crashes compaction), and a protocol-agnostic TCP relay (HTTP/SSE/WS passthrough). See `mods/world-tools-cloud/README.md`.
 - **Persistent-working MOD** (`mods/persistent-working/`): one-line goal → 2 planning passes + a verification pass yield a module list → iterative per-module deepening (each round does one thing, reports READY/MORE; READY only switches modules, never ends the whole task). Stop authority is only `stop()` / budget / round cap. **Single-GPU**: work brain serial, no watchdog. **Dual-GPU**: work brain + independent watchdog brain on separate sessions, inspection results fed back. All inference goes through the gateway, never direct to backends. See `mods/persistent-working/README.md`.
@@ -163,7 +167,7 @@ curl -X POST http://127.0.0.1:8090/invoke -H "Content-Type: application/json" \
   -d '{"tool":"memory.add","arguments":{"content":"user likes tea","category":"core"}}'
 ```
 
-The skeleton's **AI control plane** has three endpoints: `/capabilities` (capability overview), `/tools` (standard tool array), `/invoke` (unified call). Every MOD declares `ai_tools()` — **38 tools** register with the skeleton. An AI assistant reads `AGENTS.md` then discovers/calls everything autonomously, no source reading. With real backends set `CORE_BACKENDS` (no mock started); `CORE_MODS` selects a subset.
+The skeleton's **AI control plane** has three endpoints: `/capabilities` (capability overview), `/tools` (standard tool array), `/invoke` (unified call). Every MOD declares `ai_tools()` — **66 tools** register with the skeleton. An AI assistant reads `AGENTS.md` then discovers/calls everything autonomously, no source reading. With real backends set `CORE_BACKENDS` (no mock started); `CORE_MODS` selects a subset.
 
 ## Quick Start
 

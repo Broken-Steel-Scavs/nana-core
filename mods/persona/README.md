@@ -25,7 +25,7 @@
 > 人格文本 ≤400 字（对齐 `memory.add` 上限），作为 core 静态前缀注入 system，不污染 KV 缓存。
 > 重铸走 `replace_l0` 覆盖旧记录，不会在 L0 里堆一堆身份。
 
-## 五层结构
+## 结构（核心五层 + 演化/路由模块）
 
 | 层 | 文件 | 职责 | 依赖 |
 |---|---|---|---|
@@ -34,8 +34,23 @@
 | ③ 情绪脑 | `brain.py` | 通用 OpenAI 兼容软任务客户端，并发闸门、失败降级 | OpenAI 兼容端点 |
 | ④ 脑髓 C | `brain_marrow.py` | 只判"要不要干活"，不产内容、不碰工具，失败降级 False | 情绪脑 |
 | ⑤ 人格铸造 | `forge.py` | 性别+12 题问卷 → L0 身份 + 12 维基线；检测/试铸/落地/随机 | 注入式回调（经骨架总线读写 memory） |
+| 情绪三路 | `emotion_routes.py` | 路A原话打分写回 / 路B语气曲解（带护栏）/ 双脑分流 / 字数罢工 / 严格工具闸门 | ③ 情绪脑 + ① drives |
+| 弱信号 | `weak_signal.py` | 敷衍/冷淡/调侃/吃醋 → 克制 12 维小 delta；模型失败降级规则 | 可选脑回调；规则零依赖 |
+| 性格账本 | `disposition.py` | 6 条性格轴随经历渐变 + 悟道候选（只记录不改天性） | 零 token、纯规则 |
+| 人格底色 | `baseliner.py` | 裸脑空闲把账本归纳成清晰画像 + 版本回滚 | 注入的裸脑回调 |
+| 在线时钟 | `online_clock.py` | "模型在线 N 小时"口径（非现实时间），底色间隔/悟道冷却用 | 纯 stdlib |
 
-闭环：`on_request` 打分→写 12 维→派生体感注入 → `on_response` 轻微回落 → `mood_tick` 时间演化。
+闭环：`on_request` 打分→写 12 维→派生体感注入 → `on_response` 轻微回落 + 喂性格账本 → `mood_tick` 时间演化。空闲时 `refresh_baseline` 归纳底色。
+
+### 情绪三路 + 演化（新增模块）
+
+- **路A `score_and_commit`**：用主人**原话**过情绪脑打分写回 12 维；弱信号只补未覆盖维度，不重复加。
+- **路B `twist_for_logic`**：按当前情绪曲解原话喂逻辑脑；路径/网址/长数字/删除命令不曲解，漏字或人称被改回退原话。
+- **严格工具闸门 `tool_gate_decision`**：只有明确拿到 `tool=0` 才 drop，失败/超时/解析不出一律 keep——绝不复用 needs_tool()（它把失败也当闲聊，脑一抽风就丢光工具）。
+- **双脑分流 `free_chat`**：纯闲聊走免费脑省逻辑脑 token；返回空则回退。派活别用。
+- **性格账本 `disposition`**：每轮收尾用关键词信号推 6 轴（谨慎/谦逊/热情/大胆/信任/开朗），累积到档位产出注入段；悟道候选只记录。
+- **人格底色 `baseliner`**：账本有新事件且模型在线满 N 小时，裸脑归纳成第三人称画像；可回滚。
+- 全部 `NANA_GW_EMO_ROUTES=0` / `NANA_PERSONA_EVOLVE=0` / `NANA_DEHALLUC=0` 可分别关。
 
 ### ① 12 情欲（七情五欲）
 
@@ -107,7 +122,13 @@ python mods/persona/mood_field.py    # 激素派生
 python mods/persona/brain.py         # 情绪脑客户端
 python mods/persona/brain_marrow.py  # 脑髓 C
 python mods/persona/forge.py         # 人格铸造（问卷→分布→组合）
-python mods/persona/mod.py           # 整合闭环 + 铸造工具
+python mods/persona/emotion_routes.py  # 情绪三路 + 双脑分流 + 严格闸门
+python mods/persona/weak_signal.py   # 弱信号识别（规则兜底）
+python mods/persona/disposition.py   # 性格账本 + 悟道候选
+python mods/persona/baseliner.py     # 人格底色归纳 + 回滚
+python mods/persona/online_clock.py  # 模型在线时钟
+python mods/persona/mod.py           # 整合闭环 + 全工具（18 个）
+python examples/demo_persona_evolution.py  # 端到端演示（假脑，零 token）
 ```
 
 全部零依赖、纯 stdlib，无需联网即可跑通。

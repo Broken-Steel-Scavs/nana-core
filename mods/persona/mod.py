@@ -34,6 +34,11 @@ import mood_field
 from brain import EmotionBrain, parse_json_int
 from brain_marrow import BrainMarrow
 from forge import PersonaForge, FORGE_SOURCE
+from emotion_routes import EmotionRoutes
+from disposition import Disposition
+from baseliner import Baseliner
+from online_clock import OnlineClock
+from weak_signal import WeakSignal
 
 # Generic sentiment scoring prompt (persona-agnostic).
 SCORE_SYS = (
@@ -56,11 +61,28 @@ SCORE_TO_DRIVES = {
 
 class PersonaMod:
     def __init__(self, register_hook=None, drives_path=None, log=None,
-                 find_l0=None, replace_l0=None):
+                 find_l0=None, replace_l0=None, state_dir=None):
         self.log = log or (lambda m: None)
+        self.state_dir = state_dir or os.path.join(os.path.dirname(__file__), ".state")
         self.drives = Drives(path=drives_path, log=self.log).load()
         self.brain = EmotionBrain(log=self.log)
         self.marrow = BrainMarrow(brain=self.brain, log=self.log)
+        self._brain_call = lambda prompt, system, max_tokens=420: self.brain.ask(
+            system, prompt, max_tokens=max_tokens, temperature=0.4)
+        self.weak = WeakSignal(brain_call=self._brain_call, keys=KEYS, log=self.log)
+        self.routes = EmotionRoutes(
+            brain=self.brain, drives=self.drives, keys=KEYS, baseline=BASELINE,
+            log=self.log)
+        self.disposition = Disposition(
+            path=os.path.join(self.state_dir, "disposition.json"),
+            satori_path=os.path.join(self.state_dir, "satori.json"),
+            baseline=BASELINE, log=self.log)
+        self.clock = OnlineClock(path=os.path.join(self.state_dir, "online_clock.json"),
+                                 log=self.log)
+        self.baseliner = Baseliner(
+            brain_call=self._brain_call,
+            path=os.path.join(self.state_dir, "persona_baseline.json"),
+            log=self.log)
         self._tick_thread = None
         self._tick_stop = threading.Event()
         self.last_score = None
@@ -96,6 +118,7 @@ class PersonaMod:
                     break
             if not user_text:
                 return payload
+            self._last_user_text = user_text
             # 1) score mood (soft task, safe degradation to neutral)
             raw = self.brain.ask(SCORE_SYS, user_text, max_tokens=16, temperature=0.1,
                                  fallback='{"score": 0.5}')
@@ -119,12 +142,70 @@ class PersonaMod:
         return payload
 
     def on_response(self, payload):
-        """Light per-turn relaxation toward baseline; persist."""
+        """Light per-turn relaxation; persist; feed the character-ledger (disposition)."""
         try:
             self.drives.relax()
             self.drives.save()
         except Exception as ex:  # noqa: BLE001
             self.log("[persona] on_response failed: %s" % ex)
+        # 经历改写人格：每轮收尾用原话 + 情绪 + 本轮回复推性格轴 / 记悟道候选。
+        # 全程派生状态、零 token、异常隔离，绝不影响主回复。
+        try:
+            her_text = ""
+            messages = payload.get("messages") or [] if isinstance(payload, dict) else []
+            for m in reversed(messages):
+                if isinstance(m, dict) and m.get("role") == "assistant":
+                    c = m.get("content")
+                    her_text = c if isinstance(c, str) else ""
+                    break
+            self.disposition.observe(
+                user_text=getattr(self, "_last_user_text", ""),
+                mood_vals=self.drives.values(),
+                her_text=her_text,
+                online_h=self.clock.online_hours())
+        except Exception as ex:  # noqa: BLE001
+            self.log("[persona] disposition observe failed: %s" % ex)
+
+    # ---- evolution & emotion routes ----
+    def observe_work(self, user_text=None, tool_results=None, her_text=None):
+        """Explicitly feed work signals (tool failures) into the character ledger."""
+        return self.disposition.observe(
+            user_text=user_text, tool_results=tool_results,
+            her_text=her_text, online_h=self.clock.online_hours())
+
+    def score_and_commit(self, user_text):
+        """Route A: score the user's ORIGINAL message, commit 12-drive deltas."""
+        return self.routes.score_and_commit(user_text, weak_fn=self.weak.score)
+
+    def twist_for_logic(self, user_text):
+        """Route B: emotionally color the user's message for the logic brain (guarded)."""
+        return self.routes.twist_for_logic(user_text)
+
+    def tool_gate_decision(self, user_text):
+        """Strict tool gate: 'drop' only on explicit tool=0, else 'keep' (fail-safe)."""
+        return self.routes.tool_gate_decision(user_text)
+
+    def free_chat(self, history, user_text):
+        """Route: pure chit-chat answered by the cheap/free brain (empty = fallback)."""
+        return self.routes.free_chat(history, user_text)
+
+    def mood_limit(self):
+        return self.routes.mood_limit()
+
+    def maybe_refresh_baseline(self, force=False):
+        """Idle: summarize the ledger into a clear personality baseline via the plain brain."""
+        ledger = self.disposition._load()
+        satori = []
+        try:
+            if os.path.exists(self.disposition.satori_path):
+                satori = json.load(open(self.disposition.satori_path, encoding="utf-8"))
+        except Exception:
+            pass
+        return self.baseliner.maybe_refresh(
+            ledger=ledger, satori=satori, online_h=self.clock.online_hours(), force=force)
+
+    def clock_tick(self, model_on=True):
+        return self.clock.tick(model_on)
 
     def mood_tick(self, now=None):
         """Time-based evolution: decay + loneliness. Call periodically (e.g. 120s)."""
@@ -167,6 +248,11 @@ class PersonaMod:
             "brain": self.brain.status(),
             "marrow": self.marrow.status(),
             "forge": self.forge.status(),
+            "routes": self.routes.status(),
+            "disposition": self.disposition.status(),
+            "baseliner": self.baseliner.status(),
+            "weak_signal": self.weak.status(),
+            "online_clock": self.clock.status(),
             "last_score": self.last_score,
             "tick_count": self.tick_count,
         }
@@ -234,6 +320,77 @@ class PersonaMod:
                  "name": {"type": "string", "description": "optional name"}},
                  "required": []},
              "handler": self.forge.random},
+            # ---- emotion routes ----
+            {"name": "persona.score_and_commit",
+             "description": "Route A: score the user's ORIGINAL message with the emotion brain "
+                            "and commit the 12-drive deltas. Weak signals only fill uncovered "
+                            "dimensions. Call at the start of a turn.",
+             "parameters": {"type": "object", "properties": {
+                 "user_text": {"type": "string"}}, "required": ["user_text"]},
+             "handler": self.score_and_commit},
+            {"name": "persona.twist_for_logic",
+             "description": "Route B: color a neutral user message with the current mood before "
+                            "feeding the logic brain. Guarded: paths/URLs/long numbers/commands "
+                            "are never twisted; pronoun changes or heavy truncation fall back.",
+             "parameters": {"type": "object", "properties": {
+                 "user_text": {"type": "string"}}, "required": ["user_text"]},
+             "handler": lambda user_text: self.twist_for_logic(user_text)[0]},
+            {"name": "persona.tool_gate_decision",
+             "description": "Strict tool gate: returns 'drop' ONLY on an explicit tool=0 chit-chat "
+                            "verdict, else 'keep' (fail-safe). Never drops work requests on a "
+                            "brain failure.",
+             "parameters": {"type": "object", "properties": {
+                 "user_text": {"type": "string"}}, "required": ["user_text"]},
+             "handler": self.tool_gate_decision},
+            {"name": "persona.free_chat",
+             "description": "Pure chit-chat answered by the cheap/free emotion brain to save "
+                            "logic-brain tokens. Returns empty string if unavailable — then "
+                            "fall back to the logic brain. Do not use for work requests.",
+             "parameters": {"type": "object", "properties": {
+                 "user_text": {"type": "string"},
+                 "history": {"type": "array", "description": "prior messages"}},
+                 "required": ["user_text"]},
+             "handler": lambda user_text, history=None: self.free_chat(history, user_text)},
+            {"name": "persona.mood_limit",
+             "description": "Get a word-count / refusal instruction based on current mood "
+                            "(high sorrow -> shorter replies or chat-only). Empty = no limit.",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self.mood_limit},
+            # ---- evolution ----
+            {"name": "persona.observe_work",
+             "description": "Feed work signals (tool failures) into the character ledger so "
+                            "experiences gradually reshape personality axes. Zero token.",
+             "parameters": {"type": "object", "properties": {
+                 "user_text": {"type": "string"},
+                 "tool_results": {"type": "array", "description": "[{ok, name}, ...]"},
+                 "her_text": {"type": "string", "description": "own reply, for satori detection"}},
+                 "required": []},
+             "handler": lambda user_text=None, tool_results=None, her_text=None: self.observe_work(
+                 user_text, tool_results, her_text)},
+            {"name": "persona.disposition_status",
+             "description": "Inspect the character-ledger: 6 personality axes, event count, "
+                            "satori candidates, and the current injected disposition segment.",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": lambda: {"status": self.disposition.status(),
+                                 "segment": self.disposition.segment()}},
+            {"name": "persona.refresh_baseline",
+             "description": "Idle: summarize the character ledger into a clear third-person "
+                            "personality baseline using the plain (uncolored) logic brain. "
+                            "Only runs when there are new events and enough online hours.",
+             "parameters": {"type": "object", "properties": {
+                 "force": {"type": "boolean"}}, "required": []},
+             "handler": lambda force=False: self.maybe_refresh_baseline(force=force)},
+            {"name": "persona.rollback_baseline",
+             "description": "Roll the personality baseline back to its previous version.",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self.baseliner.rollback},
+            {"name": "persona.clock_tick",
+             "description": "Accumulate one model-online clock tick (call from a watchdog ~30s). "
+                            "Personality baseline and satori cooldown use model-online hours, "
+                            "not wall-clock time.",
+             "parameters": {"type": "object", "properties": {
+                 "model_on": {"type": "boolean"}}, "required": []},
+             "handler": lambda model_on=True: self.clock.tick(model_on)},
         ]
 
 

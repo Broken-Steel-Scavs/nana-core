@@ -176,6 +176,77 @@ def trim(messages, system_prompt, max_tokens=None, url=None, ctx=None):
     }
 
 
+# ---------------------------------------------------------------------------
+# 动态段拆分（system prompt split）—— 保住前缀缓存的关键。
+# 灵感来自 2026-12-19 实战：system 里混入每轮变化的动态段（L1召回/情绪字数/
+# 识别脑提示）会让 system 前缀每轮都变，llama.cpp 前缀缓存全废、每轮全量 prefill。
+# 解法：把动态段用显式标记包住，从 system 移到【最后一条 user 消息末尾】——
+# system 前缀恒定，缓存命中；动态段随 user 走，语义位置贴近当前问题。
+# 标记必须显式，绝不靠关键词猜（猜错=拆错=破坏注入）。
+# CORE_SYS_SPLIT=0 关闭，回退到不拆。
+# ---------------------------------------------------------------------------
+DYN_START = "[[DYNAMIC]]"
+DYN_END = "[[/DYNAMIC]]"
+
+
+def split_dynamic(messages):
+    """把 system 消息里 [[DYNAMIC]]...[[/DYNAMIC]] 包住的动态段移到最后一条 user 末尾。
+
+    返回 (new_messages, info)。不改动输入。没有标记 / 关闭开关 → 原样返回。
+    多个 system 消息的动态段按原顺序合并。user 末尾用 \n\n 分隔，避免粘连原问题。
+    """
+    msgs = [dict(m) for m in messages if isinstance(m, dict)]
+    if os.environ.get("CORE_SYS_SPLIT", "1") == "0":
+        return msgs, {"enabled": False, "moved": 0, "chars": 0}
+
+    def extract(content):
+        if not isinstance(content, str) or DYN_START not in content:
+            return content, []
+        chunks = []
+        out = content
+        while DYN_START in out and DYN_END in out:
+            i = out.find(DYN_START)
+            j = out.find(DYN_END, i + len(DYN_START))
+            if j < 0:
+                break
+            inner = out[i + len(DYN_START):j].strip()
+            if inner:
+                chunks.append(inner)
+            out = out[:i] + out[j + len(DYN_END):]
+        return out.strip(), chunks
+
+    moved = []
+    for m in msgs:
+        if m.get("role") == "system":
+            clean, chunks = extract(m.get("content", ""))
+            m["content"] = clean
+            moved.extend(chunks)
+    if not moved:
+        return msgs, {"enabled": True, "moved": 0, "chars": 0}
+
+    payload = "\n\n".join(moved)
+    # 找最后一条 user；没有就附到最后一条消息
+    target = None
+    for m in reversed(msgs):
+        if m.get("role") == "user":
+            target = m
+            break
+    if target is None and msgs:
+        target = msgs[-1]
+    if target is None:
+        return msgs, {"enabled": True, "moved": 0, "chars": 0}
+
+    c = target.get("content", "")
+    if isinstance(c, str):
+        target["content"] = c.rstrip() + "\n\n" + payload
+    else:
+        # 多模态/结构化 content：追加一个 text part
+        parts = list(c) if isinstance(c, list) else []
+        parts.append({"type": "text", "text": payload})
+        target["content"] = parts
+    return msgs, {"enabled": True, "moved": len(moved), "chars": len(payload)}
+
+
 if __name__ == "__main__":
     # quick self-check with fallback counting (no upstream needed)
     sysp = "人格" * 400 + "记忆" * 700
@@ -190,4 +261,24 @@ if __name__ == "__main__":
     print("first role:", out[0]["role"], "| last:", out[-1]["content"][:30])
     assert out[0]["role"] == "system" and out[-1]["role"] == "user"
     assert info["after"] <= info["budget"], "still over budget!"
+    # dynamic split: static system stays put, dynamic tail moves to last user
+    msgs2 = [
+        {"role": "system", "content": "STATIC PERSONA" + "\n" + DYN_START + "L1 recall here" + DYN_END},
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hello"},
+        {"role": "user", "content": "who are you?"},
+    ]
+    out2, info2 = split_dynamic(msgs2)
+    assert out2[0]["content"] == "STATIC PERSONA", out2[0]["content"]
+    assert "L1 recall here" in out2[-1]["content"], out2[-1]["content"]
+    assert "L1 recall here" not in out2[0]["content"]
+    assert info2["moved"] == 1 and msgs2[0]["content"] != out2[0]["content"], "input must not mutate"
+    old = os.environ.get("CORE_SYS_SPLIT")
+    os.environ["CORE_SYS_SPLIT"] = "0"
+    out3, info3 = split_dynamic(msgs2)
+    assert not info3["enabled"] and "L1 recall" in out3[0]["content"]
+    if old is None:
+        os.environ.pop("CORE_SYS_SPLIT", None)
+    else:
+        os.environ["CORE_SYS_SPLIT"] = old
     print("SELF-CHECK OK")

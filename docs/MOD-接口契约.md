@@ -16,6 +16,9 @@
 | `on_request` | 请求进入分发前 | 改写 system / user、注入上下文 | 修改后的 messages | 已实现 |
 | `on_first_token` | SSE 首 chunk | 记录状态、触发副作用（闸门用此信号） | 无 | 已实现 |
 | `on_response` | 响应完成 | 记忆写回、情绪采样、审计 | 无 | 已实现 |
+| `on_tool_call` | `/invoke` 调用某工具前 | 工具审计、统计、前置校验 | 无 | 已实现 |
+| `on_tool_result` | `/invoke` 工具调用成功后 | 工具结果审计、统计 | 无 | 已实现 |
+| `on_session_start` | chat 请求带 `X-Nana-Req-Id` 时 | 新会话初始化、thinking 动画挂钩 | 无 | 已实现 |
 | `mood_tick` | 定时（如 120s） | 情绪漂移、激素派生 | 状态快照 | 已实现总线，定时由 MOD 自管 |
 
 ### 服务（service）：能力提供 / 查询
@@ -25,6 +28,7 @@
 | `recall` | 记忆 MOD | 人格 MOD | `register_service("recall", fn)` / `bus_recall(query, ...)` | 记忆片段列表 | 已实现 |
 | `memory.find_by_source` | 记忆 MOD | 人格 MOD（forge） | `register_service(...)` / `bus_call(name, ..., expect="dict")` | `{found,count,items}` | 已实现 |
 | `memory.replace_l0` | 记忆 MOD | 人格 MOD（forge） | 同上 | `add()` 结果 + `replaced` | 已实现 |
+| `memory.snapshot` | 记忆 MOD | self-core MOD（自我内核） | `bus_call("memory.snapshot", expect="list")` | 全量记忆列表 | 已实现 |
 
 `recall` 不是"按序链式"钩子，而是"多 provider 聚合"服务：所有 provider 的命中合并返回；无 provider 时返回 `[]`，骨架零记忆也能推理。MOD 之间不直接 import，调用方只经骨架 `bus_recall()`。
 
@@ -69,10 +73,16 @@ L1 episodic 话题召回 → 注入最后一条 user 末尾（动态尾，不污
 L2 archive  归档 → 不注入，留盘
 ```
 
-- 检索：bigram 倒排 + BM25（中文两字词友好，不用 FTS5 trigram）；SHA256 精确 + Jaccard 近似去重。
+- 检索：bigram 倒排 + BM25（中文两字词友好，不用 FTS5 trigram）；SHA256 精确 + Jaccard + SequenceMatcher 语义去重。
 - 注入遵循"静态段进 system / 动态段进 user 尾"——随 query 变的内容绝不进 system，否则前缀缓存全废。
 - 挂载：`MemoryMod(register_hook=server.register_hook, register_recall=server.register_recall_provider)`。
 - 零真实数据，运行时库落 `.state/`（gitignore）。
+- **双引擎可切换**：默认 sqlite（`store.py`，行为不变）；`MEMORY_ENGINE=event` 切到 `event_store.py` 的 append-only 事件引擎。两者接口一致，所有 memory 工具/挂载方式不变。事件引擎提供：
+  - 事件溯源：`add`/`layer`/`ref`/`forget` 四类事件只追加不修改，按年月分片存 `events/YYYY/MM/`；改一条记忆=发新事件，从不覆盖历史。
+  - 可从事件流重建的缓存：倒排索引、布尔检索（AND/OR/NOT/括号，posting list 集合运算）、PageRank 引用排名（pin 加成 + ref 印证 + 热度/时效软加权）、快照水位（只重放水位之后的增量事件，快照坏了全量重放不丢数据）。
+  - 跨进程增量刷新：每次读写前只重放其它进程新写的事件文件（按文件名去重，ref 非幂等）。
+  - 高级能力经 `memory.boolean_query` / `memory.graph` 两个 AI 工具暴露；sqlite 模式下优雅降级返回提示。
+  - 快照是可丢弃缓存（非备份），不做自动备份——遵守"禁止乱留备份"规矩。
 
 ## 桌面组件 MOD（`mods/desktop-panel/`）
 
@@ -132,3 +142,24 @@ L2 archive  归档 → 不注入，留盘
 - 骨架 `register_mod(name, **meta)` 记录 MOD 元信息，来源为各 MOD 的 `manifest.json`。
 - `bootstrap.py` 负责进程内隔离装配（各 MOD 目录都有同名 `brain.py`/`store.py`，逐个切 `sys.path` + importlib 按路径加载，避免串味），起网关并注册全部工具。
 - 铁律：MOD 之间仍不直接 import；AI 调用一律经 `/invoke`，与推理链路完全隔离、永不排队。
+
+## 骨架增强（可选能力，默认开）
+
+### system 动态段拆分（`gateway/context.py`）
+
+- 把 system 里 `[[DYNAMIC]]...[[/DYNAMIC]]` 包裹的随 query 变化内容，移到最后一条 user 末尾；static 段（人格/自我/流/L0/尾部规则）留在 system。
+- 目的：保住 llama.cpp 的 system 前缀缓存——动态内容进 system 会让每轮前缀全废、prefill 暴涨。
+- `CORE_SYS_SPLIT=0` 关闭回退；`split_dynamic(messages)` 不改传入对象，返回新列表。
+
+### thinking SSE（`gateway/server.py`）
+
+- 前端按 `X-Nana-Req-Id` 订阅思考动画事件：骨架暴露 `emit_thinking(req_id, text)` 与 `thinking_events(req_id, cursor, timeout)`。
+- `GET /v1/thinking?req_id=...&cursor=...` 返回 SSE 流；`CORE_THINKING=0` 关闭。
+- `/invoke` 的工具钩子（`on_tool_call`/`on_tool_result`）和 chat 请求的 `on_session_start` 也经同一 req_id 关联，MOD 可挂思考动画而不碰推理链路。
+
+### 新增 MOD 一览
+
+- **self-core**（`mods/self-core/`）：识别脑（判断"谁做了某事"，认不出即 unknown，裸代词不猜）+ 自我内核（从记忆蒸馏第一人称"我是谁"，签名缓存，只读记忆）。经 `memory.snapshot` 服务读记忆，不 import memory MOD。
+- **fs-vault**（`mods/fs-vault/`）：文件工具 + 沙箱创作抽屉。默认禁用，需显式配置白名单盘符/系统盘/vault 根；系统盘/网络路径/device path/`..` 穿越全拒，每次操作写审计日志；PIL 可选缺失静默降级。
+- **persona 扩展**：情绪三路（路A 打分写回 / 路B 语气曲解带护栏 / 路C 脑髓要害闸门 fail-safe）、弱信号识别、性格账本（6 轴随经历渐变，悟道候选只记录不改天性）、人格底色（裸脑归纳账本成画像，按模型在线小时判断间隔，可回滚）、在线时钟。
+- **autonomous-mind 去幻觉**：注入前把"说成做了"的外部系统动作话术软化成意向，愿望/疑问/未来/情绪/撒娇一律放行，零 token。`NANA_DEHALLUC` 相关开关见该 MOD README。

@@ -22,6 +22,10 @@ Mount:
 
 Config (env):
   MEMORY_DB          sqlite path (default <mod>/.state/memory.sqlite3)
+  MEMORY_ENGINE      'event' = append-only event-sourced engine (boolean query +
+                     PageRank reference ranking); default 'sqlite'. Both engines
+                     share the same interface, so every tool works unchanged.
+  MEMORY_EVENT_ROOT  event engine root (default <mod>/.state/memory_events)
   MEMORY_L0_BUDGET   L0 char budget (default 1400)
   MEMORY_L1_BUDGET   L1 char budget (default 1000)
   MEMORY_TOP_K       max recalled items (default 6)
@@ -52,7 +56,13 @@ class MemoryMod:
     def __init__(self, register_hook=None, register_recall=None, register_service=None,
                  db_path=None, log=None):
         self.log = log or (lambda m: None)
-        self.store = MemoryStore(db_path=db_path)
+        # Engine selection: default sqlite keeps behavior byte-for-byte stable.
+        # 'event' swaps in the append-only engine (same public interface).
+        if os.environ.get("MEMORY_ENGINE", "sqlite").lower() == "event":
+            from event_store import EventMemory
+            self.store = EventMemory(root=os.environ.get("MEMORY_EVENT_ROOT") or db_path)
+        else:
+            self.store = MemoryStore(db_path=db_path)
         self.inject = os.environ.get("MEMORY_INJECT", "1") != "0"
         self.write_back = os.environ.get("MEMORY_WRITE_BACK", "0") == "1"
         self.l0_budget = int(os.environ.get("MEMORY_L0_BUDGET", "1400"))
@@ -69,6 +79,7 @@ class MemoryMod:
         if register_service:
             register_service("memory.find_by_source", self.find_by_source)
             register_service("memory.replace_l0", self.replace_l0)
+            register_service("memory.snapshot", self.snapshot)
 
     # ---- provider for the bus ----
     def recall(self, query, top_k=None, budget_chars=None):
@@ -86,6 +97,10 @@ class MemoryMod:
     def replace_l0(self, content, source="persona-forge"):
         """Bus service: re-forge one L0 identity memory (replace, never stack)."""
         return self.store.replace_l0(content, source=source)
+
+    def snapshot(self, include_archive=False):
+        """Bus service: all memories as a flat list (for derived views / self-core)."""
+        return self.store.snapshot(include_archive=include_archive)
 
     # ---- hooks ----
     def on_request(self, payload):
@@ -162,11 +177,31 @@ class MemoryMod:
         return self.store.forget_preview(cap=cap, min_age_days=min_age_days,
                                          archive_below=archive_below)
 
+    def boolean_query(self, expr):
+        """Boolean retrieval (AND/OR/NOT/parens). Only the event engine supports it.
+
+        Degrades gracefully on sqlite: returns a hint instead of raising, so the
+        AI can learn to switch engines via MEMORY_ENGINE=event.
+        """
+        fn = getattr(self.store, "boolean_query", None)
+        if fn is None:
+            return {"ok": False, "hint": "boolean_query needs MEMORY_ENGINE=event",
+                    "result": []}
+        return {"ok": True, "result": fn(expr)}
+
+    def graph(self):
+        """PageRank view of the reference graph. Event engine only; graceful fallback."""
+        fn = getattr(self.store, "graph", None)
+        if fn is None:
+            return {"ok": False, "hint": "graph needs MEMORY_ENGINE=event", "result": []}
+        return {"ok": True, "result": fn()}
+
     def status(self):
         s = self.store.stats()
         s.update({
             "inject": self.inject, "write_back": self.write_back,
             "inject_calls": self.inject_calls, "recall_calls": self.recall_calls,
+            "engine": s.get("engine", "sqlite"),
         })
         return s
 
@@ -247,6 +282,27 @@ class MemoryMod:
                  "source": {"type": "string", "description": "source tag (default persona-forge)"}},
                  "required": ["content"]},
              "handler": self.replace_l0},
+            {"name": "memory.snapshot",
+             "description": "Read all stored memories as a flat list (core + episodic). "
+                            "For derived views such as a self-narrative; not topic-ranked.",
+             "parameters": {"type": "object", "properties": {
+                 "include_archive": {"type": "boolean", "description": "include archived memories"}},
+                 "required": []},
+             "handler": self.snapshot},
+            {"name": "memory.boolean_query",
+             "description": "Boolean retrieval over memories: AND / OR / NOT / parentheses "
+                            "(spaces default to AND). Example: 'tea AND NOT coffee'. "
+                            "Requires MEMORY_ENGINE=event; otherwise returns a hint.",
+             "parameters": {"type": "object", "properties": {
+                 "expr": {"type": "string", "description": "boolean expression, e.g. 'tea AND NOT rain'"}},
+                 "required": ["expr"]},
+             "handler": self.boolean_query},
+            {"name": "memory.graph",
+             "description": "PageRank reference ranking of memories: which memories are central "
+                            "to a cluster, pin-boosted, or reinforced by repeats. Requires "
+                            "MEMORY_ENGINE=event; otherwise returns a hint.",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self.graph},
         ]
 
 
@@ -273,7 +329,7 @@ if __name__ == "__main__":
         svc = []
         mem2 = MemoryMod(register_service=lambda n, f: svc.append((n, f)),
                          db_path=os.path.join(td, "m2.sqlite3"))
-        assert [n for n, _ in svc] == ["memory.find_by_source", "memory.replace_l0"]
+        assert [n for n, _ in svc] == ["memory.find_by_source", "memory.replace_l0", "memory.snapshot"]
         assert not mem2.find_by_source("persona-forge")["found"]
         r1 = mem2.replace_l0("Name: Nova. Gender: female. Warm and curious.",
                              source="persona-forge")

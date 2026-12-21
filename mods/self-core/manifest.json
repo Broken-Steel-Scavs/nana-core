@@ -1,0 +1,24 @@
+{
+  "name": "self-core",
+  "version": "0.1.0",
+  "description": "Self-core MOD: attribution recognizer (who did it, zero-token rule-based) + continuous first-person self narrative distilled from memory. Configurable actors/anchors, no persona data bundled, pure stdlib.",
+  "type": "bundle",
+  "hooks": ["on_request"],
+  "provides": ["recognition", "self-narrative"],
+  "requires": [],
+  "entry": "mod.py",
+  "config": {
+    "NANA_RECOG": "0=disable recognizer (all functions return safe values)",
+    "NANA_SELF": "0=disable self narrative (return empty string)",
+    "actors": "constructor arg: [(regex, (label, confidence))] — supply your own roles; never defaults to user",
+    "labels": "constructor arg: {actor: display label} for hints",
+    "dimensions": "constructor arg: [(key, name, keywords)] self dimensions",
+    "anchors": "constructor arg: {dim_key: (hit_keyword, first-person anchor sentence)}",
+    "seed_name": "constructor arg: the companion's name for the identity anchor",
+    "recall_fn": "constructor arg: (query, top_k, budget_chars, include_core) -> list[dict], injected via skeleton bus"
+  },
+  "submodules": {
+    "recognizer.py": "Recognizer.recognize() / confidence_hint() / gate_rule() / hard_near_user() / profile_segment()",
+    "selfcore.py": "SelfCore.build() / render() / status(), signature-cached read-only memory view"
+  }
+}

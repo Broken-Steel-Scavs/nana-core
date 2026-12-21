@@ -24,6 +24,7 @@ from brain import MindBrain
 from buffer import ThoughtBuffer
 from drift import Drift
 from mind import AutonomousMind
+from dehalluc import Dehalluc
 
 
 class AutonomousMindMod:
@@ -36,9 +37,17 @@ class AutonomousMindMod:
         self.brain = MindBrain(gateway=gateway, log=self.log)
         self.buffer = ThoughtBuffer(os.path.join(self.state_dir, "thoughts.json"))
         self.drift = Drift(os.path.join(self.state_dir, "drift.json"))
+        # Guard: soften "said-done" hallucinations before injection. Pure rules,
+        # conservative: only external-system-done claims are rewritten.
+        self.dehalluc = Dehalluc(log=self.log)
+        raw_inject = inject_fn or (lambda text: False)
+
+        def guarded_inject(text):
+            return raw_inject(self.dehalluc.soften(text))
+
         self.mind = AutonomousMind(
             brain=self.brain, buffer=self.buffer, drift=self.drift,
-            inject_fn=inject_fn, seed_fn=seed_fn, gateway=gateway, log=self.log,
+            inject_fn=guarded_inject, seed_fn=seed_fn, gateway=gateway, log=self.log,
             interval=interval, idle_sec=idle_sec, respect_busy=respect_busy, dry=dry,
             mind_sys=mind_sys or __import__("brain").THINK_SYS,
             speak_sys=speak_sys or __import__("brain").SPEAK_SYS)
@@ -64,11 +73,25 @@ class AutonomousMindMod:
         return self.buffer.segment()
 
     def status(self):
-        return self.mind.status()
+        st = self.mind.status()
+        st["dehalluc"] = self.dehalluc.status()
+        return st
+
+    def soften(self, text):
+        """Guard helper: soften a speech before injection (AI-testable)."""
+        return self.dehalluc.soften(text)
 
     # ---- AI control plane ----
     def ai_tools(self):
         return [
+            {"name": "autonomous_mind.soften",
+             "description": "Guard: soften 'said-done' external-system claims in a speech "
+                            "into intent form ('I changed X' -> 'I want to change X'). "
+                            "Conservative rule-based, zero token; wishes/questions/emotion pass "
+                            "through untouched. Applied automatically before injection.",
+             "parameters": {"type": "object", "properties": {
+                 "text": {"type": "string"}}, "required": ["text"]},
+             "handler": self.soften},
             {"name": "autonomous_mind.status",
              "description": "Inspect the autonomous mind: running state, thought buffer, "
                             "drift, gateway mode, and injected-speech count.",

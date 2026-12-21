@@ -322,6 +322,23 @@ class MemoryStore:
                      "source_label": source_label(r["source"]), "category": r["category"],
                      "created_at": r["created_at"], "heat": r["heat"]} for r in rows]
 
+    def snapshot(self, include_archive=False):
+        """All memories as a flat list (core + episodic), for derived views such as
+        the self-core narrative. Unlike recall() this is not topic-ranked — it returns
+        the whole store so callers can classify every item. Read-only, never raises.
+        """
+        with self._lock:
+            with self._session() as c:
+                if include_archive:
+                    rows = c.execute("SELECT * FROM memories ORDER BY id").fetchall()
+                else:
+                    rows = c.execute(
+                        "SELECT * FROM memories WHERE category!=? ORDER BY id",
+                        (CAT_ARCHIVE,)).fetchall()
+            return [{"id": r["id"], "content": r["content"], "source": r["source"],
+                     "category": r["category"], "heat": r["heat"] or 0,
+                     "created_at": r["created_at"]} for r in rows]
+
     def find_by_source(self, source, category=None):
         """Find memories by exact source tag (e.g. 'persona-forge') for L0 identity checks.
 

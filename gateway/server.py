@@ -30,6 +30,7 @@ import json
 import os
 import sys
 import time
+import threading
 import urllib.request
 import urllib.error
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -55,9 +56,54 @@ DISPATCHER = Dispatcher(BACKENDS)
 GATE = PrefillGate(high_name=BACKENDS[0]["name"], enabled=GATE_ENABLED) if len(BACKENDS) > 1 else None
 QUEUE = InferenceQueue()
 
+# Thinking 事件总线（前端动画用）：按 req_id 订阅的 SSE 流。
+# 聊天请求带 X-Nana-Req-Id 头时，on_request 钩子/MOD 可调 emit_thinking 推事件，
+# 前端 GET /v1/thinking?req_id=xxx 订阅，拿到 thinking 阶段文本驱动动画。
+# 纯内存、线程安全、有界（每 req 最多 200 条），无 req_id 不启用。
+_THINKING_LOCK = threading.Lock()
+_THINKING = {}          # req_id -> list[text]
+_THINKING_WAIT = {}     # req_id -> threading.Condition
+_THINKING_MAX = 200
+THINKING_ENABLED = os.environ.get("CORE_THINKING", "1") != "0"
+
+
+def emit_thinking(req_id, text):
+    """MOD/gateway 推送一条 thinking 事件给订阅者。无订阅也缓冲（前端可后订阅）。"""
+    if not THINKING_ENABLED or not req_id or not text:
+        return False
+    with _THINKING_LOCK:
+        buf = _THINKING.setdefault(req_id, [])
+        if len(buf) >= _THINKING_MAX:
+            buf.pop(0)
+        buf.append(str(text))
+        cond = _THINKING_WAIT.setdefault(req_id, threading.Condition(_THINKING_LOCK))
+        cond.notify_all()
+    return True
+
+
+def thinking_events(req_id, cursor=0, timeout=20):
+    """Generator: yield new thinking texts for req_id since cursor; stop on timeout."""
+    deadline = time.time() + timeout
+    with _THINKING_LOCK:
+        cond = _THINKING_WAIT.setdefault(req_id, threading.Condition(_THINKING_LOCK))
+    while True:
+        with _THINKING_LOCK:
+            buf = _THINKING.get(req_id, [])
+            if cursor < len(buf):
+                batch = buf[cursor:]
+                cursor = len(buf)
+                yield from batch
+                continue
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                return
+            cond.wait(timeout=min(remaining, 1.0))
+
 # 钩子总线：MOD 注册进来，骨架只管按序调用
 HOOKS = {
     "on_request": [], "on_first_token": [], "on_response": [], "mood_tick": [],
+    # 扩展钩子：工具调用前后 + 会话开始。MOD 可挂审计/统计/注入。
+    "on_tool_call": [], "on_tool_result": [], "on_session_start": [],
 }
 
 # 服务总线：MOD 提供能力（如 recall），其它 MOD 通过骨架中转获取，互不 import。
@@ -213,6 +259,8 @@ def invoke_tool(name, arguments=None):
                 "hint": "GET /capabilities for available tools"}
     if not isinstance(arguments, dict):
         return {"ok": False, "error": "arguments must be a JSON object"}
+    # 扩展钩子：工具调用审计/统计（异常隔离，绝不影响工具本身）
+    run_hook("on_tool_call", name, arguments)
     try:
         result = t["handler"](**arguments)
     except TypeError as e:
@@ -225,6 +273,7 @@ def invoke_tool(name, arguments=None):
         json.dumps(result, ensure_ascii=False)
     except Exception:  # noqa: BLE001
         result = str(result)
+    run_hook("on_tool_result", name, result)
     return {"ok": True, "tool": name, "result": result}
 
 
@@ -241,6 +290,29 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        # Thinking SSE：前端按 req_id 订阅 thinking 事件驱动动画
+        if self.path.startswith("/v1/thinking"):
+            from urllib.parse import urlparse, parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            req_id = (q.get("req_id") or [""])[0]
+            cursor = int((q.get("cursor") or ["0"])[0] or 0)
+            timeout = min(60, float((q.get("timeout") or ["20"])[0] or 20))
+            if not req_id:
+                self._json(400, {"error": "req_id required"})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                for text in thinking_events(req_id, cursor=cursor, timeout=timeout):
+                    chunk = json.dumps({"req_id": req_id, "text": text}, ensure_ascii=False)
+                    self.wfile.write(("data: " + chunk + "\n\n").encode("utf-8"))
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         if self.path.rstrip("/") == "/health":
             self._json(200, {
                 "status": "ok",
@@ -281,8 +353,21 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
             return
 
+        # 请求 ID：前端动画按它订阅 /v1/thinking；新会话触发 on_session_start。
+        req_id = self.headers.get("X-Nana-Req-Id", "").strip()
+        if req_id:
+            payload["_req_id"] = req_id
+            run_hook("on_session_start", req_id, payload)
+
         # 钩子：on_request（MOD 可改写 messages / 注入上下文）
         payload = run_hook("on_request", payload) or payload
+
+        # 动态段拆分：把 MOD 用 [[DYNAMIC]] 包住的动态内容从 system 移到最后 user 末尾，
+        # 让 system 前缀恒定、保住 llama.cpp 前缀缓存（32s→1s 那类优化）。CORE_SYS_SPLIT=0 关。
+        try:
+            payload["messages"] = context.split_dynamic(payload.get("messages", []))[0]
+        except Exception as e:
+            sys.stderr.write("[core] split_dynamic skipped: %s\n" % e)
 
         # 上下文预算裁剪（system + 最后一条 user 必留，中间按 token 预算丢最老）
         messages = payload.get("messages", [])
@@ -320,7 +405,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _proxy(self, backend, payload, stream, gate_held):
         url = backend["url"].rstrip("/") + "/chat/completions"
-        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        # 剥掉骨架内部字段（以下划线开头），不转发给上游模型
+        clean = {k: v for k, v in payload.items() if not k.startswith("_")}
+        data = json.dumps(clean, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
         try:
             up = urllib.request.urlopen(req, timeout=600)

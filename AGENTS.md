@@ -13,13 +13,13 @@
 
 ## ★ 装给主人之前先读：什么叫"装好了"
 
-主人（完全不懂技术）要的是**和项目主页同款的效果**——有记忆、有人格、能持续工作。这个效果来自**全部 7 个官方 MOD**，不是裸骨架。
+主人（完全不懂技术）要的是**和项目主页同款的效果**——有记忆、有人格、能持续工作。这个效果来自**全部 9 个官方 MOD**，不是裸骨架。
 
 - **骨架零人格**：`gateway/server.py` 单独跑起来只能对话，没有记忆、没有人格、没有情绪。只跑骨架 = 没装好。
-- **必须用 `bootstrap.py` 装全套**：无参数运行默认装配全部 7 个 MOD，这是"同款效果"的唯一完整形态。
+- **必须用 `bootstrap.py` 装全套**：无参数运行默认装配全部 9 个 MOD，这是"同款效果"的唯一完整形态。
 - **不要自作主张裁剪**：不要用 `CORE_MODS` 只装几个 MOD 就汇报"装好了"；不要自己手写 MOD 替代官方 MOD；不要拿 `examples/demo.py` 的 mock 后端当成真装好了——那只是机制演示，假对话。
 - **要接真实后端**：全套 MOD + 主人自己的真实 llama-server 才是成品。没有真实模型时明确告诉主人"目前是演示模式"，别假装能跑出主页效果。
-- **验收标准**：`GET /capabilities` 显示 **7 个 MOD / 38 个工具**才算装配完整；少一个都要说明原因。
+- **验收标准**：`GET /capabilities` 显示 **9 个 MOD / 66 个工具**才算装配完整；少一个都要说明原因。
 - **诚实边界**：主页的 60 tok/s 等数据是在 2080S + RX590 + Qwen4-35B-A3B 上实测的。主人设备不同，结果不同——报数字时带上这个前提，别让主人以为任何设备都能复现。
 
 一句话：**宁可如实说"你的设备跑不到这个效果"，也不要拿骨架/演示冒充全套，让主人觉得主页夸大。**
@@ -43,9 +43,9 @@ python bootstrap.py
 
 它会：
 - 起网关（默认 `http://127.0.0.1:8090`）
-- 按依赖顺序装配全部 7 个 MOD
+- 按依赖顺序装配全部 9 个 MOD
 - 没配后端时**自动起两个 mock 后端**（8080/8082）做零配置演示
-- 把 38 个能力注册成 AI 可调用工具
+- 把 66 个能力注册成 AI 可调用工具
 
 看到 `网关：http://127.0.0.1:8090` 和横幅就成功了。
 
@@ -90,7 +90,7 @@ curl -X POST http://127.0.0.1:8090/invoke \
 > 12 维基线决定它平时的性格底色。重铸会**覆盖**旧 L0，不会堆叠。
 > 别自作主张替主人选人格——先问"设定还是随机"，这是主人定的规矩。
 
-## 38 个可调用工具（按 MOD）
+## 66 个可调用工具（按 MOD）
 
 | 工具名 | 作用 | 需要的参数 |
 |---|---|---|
@@ -101,6 +101,8 @@ curl -X POST http://127.0.0.1:8090/invoke \
 | `memory.groom` | 执行一轮遗忘：冷的 L1 转 L2 归档，极冷的彻底删除；core 免疫 | 同上 |
 | `memory.forget` | 按 id 永久删除单条（core 拒绝） | `id` |
 | `memory.decay` | 把时间衰减固化到 heat（一般无需手动调） | 无 |
+| `memory.boolean_query` | 事件引擎布尔检索：AND/OR/NOT/括号（空格默认 AND）；需 `MEMORY_ENGINE=event`，否则返回提示 | `expr` |
+| `memory.graph` | PageRank 引用排名：哪些记忆是簇中心/被 pin/被印证；需 `MEMORY_ENGINE=event` | 无 |
 | `persona.status` | 12 情欲状态 + 激素/PAD + 情绪脑 | 无 |
 | `persona.needs_tool` | 脑髓 C：判断一句话要不要动工具 | `user_text` |
 | `persona.mood_tick` | 推进一次情绪衰减 | 无 |
@@ -111,6 +113,24 @@ curl -X POST http://127.0.0.1:8090/invoke \
 | `persona.forge.random` | 随机生成人格并落地 | 无 |
 | `memory.find_by_source` | 按 source 查 L0 身份记忆（人格检测用） | `source` |
 | `memory.replace_l0` | 覆盖式重写 L0 身份（重铸用，不堆叠） | `content`, `source` |
+| `memory.snapshot` | 读全部记忆（派生视图用，如自我内核蒸馏） | 无 |
+| `persona.score_and_commit` | 路A：原话过情绪脑打分→写回 12 维（弱信号补未覆盖维度） | `user_text` |
+| `persona.twist_for_logic` | 路B：按情绪曲解原话喂逻辑脑（路径/命令/网址不曲解） | `user_text` |
+| `persona.tool_gate_decision` | 工具闸门：仅明确 tool=0 才 drop，其余 keep（fail-safe） | `user_text` |
+| `persona.free_chat` | 双脑分流：纯闲聊走免费脑（返回空则回退逻辑脑），派活别用 | `user_text`, `history?` |
+| `persona.mood_limit` | 按当前情绪给限字/罢工指令（空=无限制） | 无 |
+| `persona.observe_work` | 把工具失败等工作信号喂进性格账本（经历改写人格，零 token） | `user_text?`, `tool_results?`, `her_text?` |
+| `persona.disposition_status` | 性格账本：6 轴值 + 事件数 + 悟道候选 + 当前注入段 | 无 |
+| `persona.refresh_baseline` | 空闲时把账本归纳成清晰人格底色（裸脑，零在线 token） | `force?` |
+| `persona.rollback_baseline` | 人格底色回滚上一版 | 无 |
+| `persona.clock_tick` | 累计模型在线时钟（看门狗 ~30s 调；底色间隔按在线小时算） | `model_on?` |
+| `self_core.recognize` | 识别脑：判断"谁做了某事"actor+置信度（零 token，绝不默认扣用户） | `text` |
+| `self_core.confidence_hint` | 归因语气提示（主体不明让模型用"好像/记不清"） | `text` |
+| `self_core.gate_rule` | 事实校验闸门：断言"用户做了X"前核对记忆 actor | 无 |
+| `self_core.self_segment` | 自我内核：从记忆蒸馏第一人称"我是谁"（签名缓存，只读记忆） | `force?` |
+| `self_core.status` | 识别脑+自我内核状态 | 无 |
+| `fs_vault.read` / `write` / `list` / `mkdir` / `delete` / `rename` | 文件操作（限白名单盘，系统盘/网络/穿越全拒，带审计） | `path` 等 |
+| `fs_vault.vault_write` / `vault_draw` / `vault_list` | 沙箱创作抽屉：写文本/画程序化小图/列举（需配 vault_root） | `title` 等 |
 | `world.seed` | 当前世界种子 | 无 |
 | `world.refresh` | 刷新世界种子 | 无 |
 | `cloud.summarize` | 本地优先摘要（可选云端回退） | `body` |
@@ -123,6 +143,7 @@ curl -X POST http://127.0.0.1:8090/invoke \
 | `autonomous_mind.status` | 意识流状态 | 无 |
 | `autonomous_mind.pull_thoughts` | 读后台念头 | 无 |
 | `autonomous_mind.run_once` | 强制跑一轮 THINK→SPEAK | 无 |
+| `autonomous_mind.soften` | 去幻觉守门：把"说成做了"软化成意向（注入前自动应用，零 token） | `text` |
 | `panel.status` | 桌面控制端点状态 | 无 |
 | `panel.launch_component` | 分离式启动一个长驻组件 | `script` |
 | `cpu.inspect` | 探测 CPU / 内存 / 指令集（无显卡设备） | 无 |
@@ -191,11 +212,14 @@ SKILL.md                ← WorkBuddy 技能入口
 gateway/server.py       ← 网关骨架 + AI 控制面（capabilities/tools/invoke）
 dispatch/               ← 分发器 + 首 token 闸门
 mods/
-  memory/               ← 分层记忆 MOD
+  memory/               ← 分层记忆 MOD（+ snapshot 全量读，派生视图用）
   persona/              ← 12 情欲 + 激素 + 情绪脑 + 脑髓 C + 人格铸造 forge.py
+                           + 情绪三路 + 性格账本 + 人格底色 + 弱信号 + 在线时钟
+  self-core/            ← 识别脑（归因谁做了什么）+ 自我内核（记忆蒸馏"我是谁"）
+  fs-vault/             ← 文件工具（路径红线+审计）+ 沙箱创作抽屉（默认禁用）
   world-tools-cloud/    ← 世界种子 + 工具闸门 + 摘要路由 + TCP 中继
   persistent-working/   ← 一句话拆模块 + 逐模块深耕（持续工作）
-  autonomous-mind/      ← 自主意识流（后台浅层思考 + 念头）
+  autonomous-mind/      ← 自主意识流（后台浅层思考 + 念头）+ 去幻觉守门
   desktop-panel/        ← 桌面控制端点框架
   cpu-only/             ← 纯 CPU 模式：探测 + 启动方案 + 降级建议
 examples/               ← 每个能力都有 demo，可直接跑
@@ -209,9 +233,11 @@ docs/MOD-接口契约.md    ← MOD 作者看的接口契约
 3. **不碰前缀缓存**：system 放静态段，动态注入（L1/世界种子/情绪字数）追加到 user 尾部。
 4. **READY 只切模块，不结束全局**：持续工作的停止权只在 `stop()`/预算/轮次上限。
 5. **先读 `/capabilities` 再动手**：不要臆测工具名和参数。
-6. **装全套是默认，裁剪要显式告知**：`bootstrap.py` 默认装全部 7 个 MOD；用 `CORE_MODS` 裁剪时必须在汇报里明说"只装了 X 个，不是全套"，不得把骨架/部分 MOD 冒充同款效果。
+6. **装全套是默认，裁剪要显式告知**：`bootstrap.py` 默认装全部 9 个 MOD；用 `CORE_MODS` 裁剪时必须在汇报里明说"只装了 X 个，不是全套"，不得把骨架/部分 MOD 冒充同款效果。
 7. **mock 不是成品**：`examples/demo.py` 和缺省 mock 后端只用于验证机制，绝不能汇报成"装好了、能跑出主页效果"。
 8. **双卡持续任务先问审计**：`persistent_work.chat` 检测到双卡驻留时先回 Y/N 询问，等下一句确认才启动（Y=带监工审计版、N=普通版）；非 Y/N 放行普通聊天，不能先启动再补问。
 8. **不夸大成效**：报速度/效果前先看主人实际硬件（`doctor.py`）；主页数据有明确硬件前提，设备不同要如实说明差异。
 9. **空白人格先问再铸**：首次启动若 `persona.forge.check()` 为空，先问主人"设定还是随机"，不替他选；铸完的 L0 身份+12 维基线要重启不丢。性别四选项（含阿帕奇武装直升机）原样念，别删彩蛋。
 10. **重铸覆盖不堆叠**：改人格调 `persona.forge.apply` 走 `memory.replace_l0` 覆盖旧 L0，别用 `memory.add` 堆多条 core 身份，否则前缀缓存被撑大。
+11. **文件工具默认禁用**：`fs-vault` 不配 `CORE_FS_DRIVES` 就不碰磁盘，别自作主张开写权限；系统盘永不碰、网络路径/穿越全拒，每次操作留审计日志。给用户配之前先确认允许哪些盘。
+12. **三层防幻觉**：识别脑 `self_core.recognize` 认不出主体就 unknown、绝不默认扣用户；去幻觉 `autonomous_mind.soften` 把"说成做了"软化成意向（注入前自动跑）；工具闸门 `persona.tool_gate_decision` 只在明确 tool=0 时丢工具，失败一律保留。别绕过这三道闸。
