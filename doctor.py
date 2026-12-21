@@ -255,10 +255,56 @@ def recommend(gpus, ram_gib):
     return picks, notes
 
 
+def gpu_mode(gpus):
+    """判定单卡/双卡/无卡——只看硬件卡数，不看当前有没有后端在跑。
+
+    坑（2026-12-21）：不能用"端口 8082 是否有进程"判双卡。曾有一个漏了
+    `-dev Vulkan1` 的 llama-server 占着 8082、实际压在主卡上，看着像双卡
+    其实是单卡。判定必须来自 detect_gpus() 的独立显卡数量。
+      - 独立显卡 >= 2 -> dual
+      - 独立显卡 == 1 -> single
+      - 无独立显卡     -> cpu-only
+    集显（Intel/Apple 集成）不算独立卡（无独立显存，跑 MoE 大模型不现实）。
+    """
+    discrete = [g for g in (gpus or [])
+                if g.get("vendor") in ("nvidia", "amd")]
+    n = len(discrete)
+    if n >= 2:
+        return "dual"
+    if n == 1:
+        return "single"
+    return "cpu-only"
+
+
+def startup_hint(gpus):
+    """按 gpu_mode 给出正确的启动方式（把踩过的坑写成 AI 助手可直接转述的话）。"""
+    mode = gpu_mode(gpus)
+    amd = any(g.get("vendor") == "amd" for g in (gpus or []))
+    if mode == "dual":
+        lines = [
+            "检测到两张独立显卡：应起两个独立 llama-server 进程，各绑一卡（8080 主卡 + 8082 副卡），"
+            "在 CORE_BACKENDS 里填两个后端，网关首 token 闸门自动启用 = 双会话真并发。",
+            "★ 不要用一个启动器管两张卡：那种'先停掉全部 llama-server 再只启一个'的方式"
+            "会把副卡一起杀掉，永远只剩单卡。两卡必须分别用各自的脚本启动。",
+            "★ 检测只看硬件，别看当前端口是否在跑：曾有个漏了 -dev Vulkan1 的进程占着 8082，"
+            "看着像双卡其实压在主卡上。判定以本体检的 gpu_mode 为准。",
+        ]
+        if amd:
+            lines.append("副卡是 AMD/Radeon：走 Vulkan 后端，启动参数必须带 -dev Vulkan1；"
+                         "显存紧时 KV 用 q4_0、MoE cache 降到 1024、视觉投影留显存。")
+        return lines
+    if mode == "single":
+        return ["检测到一张独立显卡：起一个 llama-server 绑 8080，CORE_BACKENDS 填一个后端即可，"
+                "闸门会自动关闭。"]
+    return ["未检测到独立显卡：走纯 CPU 模式，调 cpu.inspect / cpu.plan 拿 -ngl 0 的降级方案，"
+            "不要硬上 MoE 大模型。"]
+
+
 def backends_example(gpus):
-    n = len(gpus) if gpus else 1
+    # 按 gpu_mode 生成：双卡两个后端，单卡一个，无卡也留一个（mock/CPU 用）。
+    n = 2 if gpu_mode(gpus) == "dual" else 1
     items = [{"name": "b%d" % i, "url": "http://127.0.0.1:%d/v1" % (8080 + 2 * i)}
-             for i in range(min(n, 2))]
+             for i in range(n)]
     return "CORE_BACKENDS='%s'" % json.dumps(items, separators=(",", ":"))
 
 
@@ -276,8 +322,10 @@ def build_report():
         "ram_gib": ram_gib,
         "ram_source": ram_src,
         "gpus": gpus,
+        "gpu_mode": gpu_mode(gpus),
         "recommended": picks,
         "core_backends": backends_example(gpus),
+        "startup_hint": startup_hint(gpus),
         "notes": notes,
     }
 
@@ -300,6 +348,8 @@ def print_human(r):
                 g["name"], g["vendor"], g["backend"], vram, g["vram_source"]))
     else:
         print("  (未检测到独立显卡)")
+    _mode_label = {"dual": "双卡", "single": "单卡", "cpu-only": "无独显/纯 CPU"}
+    print("算力模式: %s（只看硬件卡数，不看当前是否在跑）" % _mode_label.get(r["gpu_mode"], r["gpu_mode"]))
     print()
     print("推荐模型：")
     if r["recommended"]:
@@ -312,6 +362,10 @@ def print_human(r):
     print()
     print("网关配置（可直接复制）：")
     print("  %s" % r["core_backends"])
+    print()
+    print("启动方式（按算力模式）：")
+    for h in r["startup_hint"]:
+        print("  - %s" % h)
     print()
     if r["notes"]:
         print("提示：")

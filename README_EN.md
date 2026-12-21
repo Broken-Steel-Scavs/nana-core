@@ -153,7 +153,7 @@ If you're a **beginner who wants to run AI locally**, with no server and no high
 
 > Built for "beginners with low-end hardware who rely on an AI assistant to find and run this repo". The whole repo is designed for **machine-readability, one command, auto-discovery**.
 
-**Don't know what your machine can run? Check first**: `python doctor.py` (AI assistants: `python doctor.py --json`) reports CPU / RAM / GPUs, then tells you which model tier fits, the exact flags, and a ready-to-copy `CORE_BACKENDS` config. No need to look up your own GPU specs.
+**Don't know what your machine can run? Check first**: `python doctor.py` (AI assistants: `python doctor.py --json`) reports CPU / RAM / GPUs, then tells you which model tier fits, the exact flags, and a ready-to-copy `CORE_BACKENDS` config. No need to look up your own GPU specs. The JSON `gpu_mode` (dual/single/cpu-only) is decided purely by the number of physical GPUs, never by whatever is currently running; `startup_hint` spells out the correct way to launch (one separate process per card, AMD secondary card needs `-dev Vulkan1`, never use a single launcher that kills all backends and starts only one).
 
 ```bash
 python bootstrap.py                      # gateway + all MODs + mock backends, zero config

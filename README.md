@@ -153,7 +153,7 @@ nana-core/
 
 > 面向"只有差设备、靠 AI 助手帮忙找开源并运行"的场景。整套仓库为**机器可读、一条命令、自动发现**而设计。
 
-**不知道自己电脑能跑什么？先体检**：`python doctor.py`（AI 助手用 `python doctor.py --json`）会读出 CPU / 内存 / 显卡，直接告诉你推荐哪档模型、参数怎么写、`CORE_BACKENDS` 怎么填。不用自己查显卡型号。
+**不知道自己电脑能跑什么？先体检**：`python doctor.py`（AI 助手用 `python doctor.py --json`）会读出 CPU / 内存 / 显卡，直接告诉你推荐哪档模型、参数怎么写、`CORE_BACKENDS` 怎么填。不用自己查显卡型号。JSON 里的 `gpu_mode`（dual/single/cpu-only）按硬件卡数自动判定单卡还是双卡、`startup_hint` 给出正确启动方式（两卡必须各起一个进程、副卡 AMD 要带 `-dev Vulkan1`、别用会误杀副卡的单一启动器），判定只看硬件不看当前进程。
 
 ```bash
 python bootstrap.py                      # 网关 + 全部 MOD + mock 后端，零配置
