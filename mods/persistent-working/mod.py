@@ -36,6 +36,7 @@ from watchdog import Watchdog
 import trigger
 import ctl as _ctl
 import shot as _shot
+import resolve as _resolve
 
 
 class PersistentThinkingMod:
@@ -44,11 +45,14 @@ class PersistentThinkingMod:
                  max_rounds=320, budget_sec=28800, yield_wait=8, between=3,
                  respect_busy=True, force_watchdog=None,
                  verify_mode="auto", watchdog_replan=False, watchdog_timeout=420,
-                 plan_fn=None, game_project=""):
+                 plan_fn=None, game_project="", output_root=None):
         self.log = log or (lambda m: None)
         self.state_dir = state_dir or os.path.join(
             os.path.dirname(os.path.abspath(__file__)), ".state")
         os.makedirs(self.state_dir, exist_ok=True)
+        # 通用目标解析：没指定项目目录时的自动项目根目录（挂载方可覆盖）
+        self.output_root = (output_root or os.environ.get("PERSISTENT_WORK_OUTPUT")
+                            or os.path.join(os.getcwd(), "output"))
         self.gateway = gateway
         self.brain = GatewayBrain(gateway=gateway, log=self.log)
         self.ask_fn = ask_fn                 # 自测注入（规划+工作共用的 ask）
@@ -65,6 +69,9 @@ class PersistentThinkingMod:
         self.game_project = game_project or ""
         self._worker = None
         self._goal = ""
+        self._goal_path = ""
+        self._task_type = "code"
+        self._project_auto = False
         self._modules = None
 
         self.planner = Planner(ask=self._plan_ask, log=self.log)
@@ -115,8 +122,18 @@ class PersistentThinkingMod:
         max_rounds: 本次轮次上限（None=用实例默认）。续跑已跑满旧上限时，传更大值才继续。
         """
         run_max = int(max_rounds) if max_rounds else self.max_rounds
+        # 通用目标解析（2026-12-22）：展开 @引用、从 goal 提取项目路径（没有就确定性
+        # 自动新建）、按任务类型决定监工默认开关。显式 project_path/force_watchdog 覆盖。
+        r = _resolve.resolve_goal(goal, project_path=project_path or None,
+                                  watchdog=force_watchdog, output_root=self.output_root)
+        goal = r["goal"]
+        project_path = r["project_path"]
         self._goal = goal
         self._goal_path = project_path
+        self._task_type = r["task_type"]
+        self._project_auto = r["project_auto"]
+        if r["project_auto"]:
+            self.log("[持续工作] 未指定项目目录，自动新建：%s" % project_path)
 
         # 续跑：启动前读一次历史（纯只读），无匹配则退回全新规划
         rd = None
@@ -142,7 +159,9 @@ class PersistentThinkingMod:
                               f, ensure_ascii=False, indent=1)
             # 2) 单卡/双卡：决定是否挂监工
             wd = None
-            wd_on = force_watchdog if force_watchdog is not None else self._decide_watchdog()
+            # 单卡不挂监工；双卡下文本创作类任务也不挂（截图无意义、还占带宽）
+            wd_on = (force_watchdog if force_watchdog is not None
+                     else (self._decide_watchdog() and r["watchdog"]))
             if wd_on:
                 wd = Watchdog(
                     goal, project_path, inspect=self.inspect_fn, plan_fn=self.plan_fn,
@@ -155,7 +174,7 @@ class PersistentThinkingMod:
                 self.log("[持续工作] 双卡模式：已挂独立监工脑（三轮规划出验收清单，每 %d 轮按清单目检回灌）"
                          % self.watchdog_every)
             else:
-                self.log("[持续工作] 单卡模式：不挂监工（避免抢带宽）")
+                self.log("[持续工作] 不挂监工（单卡避免抢带宽 / 文本创作任务无需截图）")
             self.engine.watchdog = wd
             # 3) 逐模块深耕（续跑时带恢复数据，跳过轮次清零）
             self.engine.run(goal, project_path, modules,
@@ -199,6 +218,9 @@ class PersistentThinkingMod:
             "gateway_mode": st["mode"],
             "gate": st["gate"],
             "goal": self._goal,
+            "project_path": self._goal_path,
+            "task_type": self._task_type,
+            "project_auto": self._project_auto,
             "modules": self._modules,
             "engine": self.engine.status(),
             "watchdog": bool(self.engine.watchdog),
@@ -239,15 +261,17 @@ class PersistentThinkingMod:
     # ---- AI control plane ----
     def _ai_start(self, goal, project_path="", resume=False, max_rounds=None):
         self.start_work(goal, project_path, resume=resume, max_rounds=max_rounds)
-        return {"ok": True, "started": True, "goal": goal,
-                "project_path": project_path, "resume": bool(resume),
+        return {"ok": True, "started": True, "goal": self._goal,
+                "project_path": self._goal_path, "task_type": self._task_type,
+                "project_auto": self._project_auto, "resume": bool(resume),
                 "budget_sec": self.budget_sec}
 
     def _ai_start_audited(self, goal, project_path="", resume=False, max_rounds=None):
         self.start_audited_work(goal, project_path, resume=resume, max_rounds=max_rounds)
         return {"ok": True, "started": True, "audited": True,
-                "goal": goal, "project_path": project_path, "resume": bool(resume),
-                "budget_sec": self.budget_sec}
+                "goal": self._goal, "project_path": self._goal_path,
+                "task_type": self._task_type, "project_auto": self._project_auto,
+                "resume": bool(resume), "budget_sec": self.budget_sec}
 
     def _ai_stop(self):
         self.stop()
@@ -327,9 +351,11 @@ class PersistentThinkingMod:
              "description": "Start persistent work on a goal: the engine splits it into modules "
                             "and deepens each module round by round until stopped or budget "
                             "exhausted. Runs in background; poll with persistent_work.status. "
-                            "Set resume=true to continue an existing plan from saved progress "
-                            "(requires a matching project_path; falls back to fresh planning "
-                            "if none). On dual-GPU a watchdog brain inspects progress independently.",
+                            "@abs/file/path references in the goal are expanded to file contents; "
+                            "project_path is extracted from the goal or auto-created under "
+                            "output_root when omitted. Set resume=true to continue an existing "
+                            "plan from saved progress. On dual-GPU a watchdog brain inspects "
+                            "code/game progress independently (auto-disabled for text writing).",
              "parameters": {"type": "object", "properties": {
                  "goal": {"type": "string", "description": "one-line goal, e.g. 'optimize render to 60fps'"},
                  "project_path": {"type": "string", "description": "project directory (optional)"},
@@ -444,6 +470,28 @@ def _selfcheck():
             inspect_fn=lambda p: ("VERDICT: visible\nISSUES: none\nNEXT: 继续\nDETAIL: 画面正常"))
         assert pt2._decide_watchdog() is True
         assert pt2.verify_mode == "build"
+
+        # ---- 通用目标解析（2026-12-22）：@引用 / 自动项目目录 / 文本任务关监工 ----
+        with tempfile.TemporaryDirectory() as td3:
+            brief = os.path.join(td3, "brief.md")
+            with open(brief, "w", encoding="utf-8") as f:
+                f.write("写小说，刀法：性格反噬。\n")
+            def ask4(prompt):
+                if "规划轮" in prompt:
+                    return '{"modules":[{"id":"m1","name":"第一章","files":["a.md"],"plan":"开篇"}]}'
+                return "PROGRESS: 写了一段\nSTATUS: MORE\nNEXT: 继续"
+            pt4 = PersistentThinkingMod(
+                gateway="http://127.0.0.1:1", state_dir=td3,
+                ask_fn=ask4, output_root=td3, max_rounds=1, between=0,
+                respect_busy=False)
+            pt4.start_work("@%s 开始写小说" % brief.replace("\\", "/"),
+                           background=False)
+            assert "性格反噬" in pt4._goal, "@引用应展开成文件内容"
+            assert pt4._task_type == "text" and pt4._project_auto is True
+            assert os.path.isdir(pt4._goal_path), "自动项目目录应已创建"
+            st4 = pt4.status()
+            assert st4["task_type"] == "text" and st4["project_auto"] is True, st4
+            assert st4["watchdog"] is False, "文本任务不该挂监工"
 
         # ---- 续跑：全新跑落盘后，resume_info 应检出，再续跑轮次接续 ----
         with tempfile.TemporaryDirectory() as td2:

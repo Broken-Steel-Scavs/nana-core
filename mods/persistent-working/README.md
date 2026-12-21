@@ -88,6 +88,23 @@ stop       只在 stop() / 预算 / 轮次上限触发
 `watchdog_replan=True`、`watchdog_timeout=420`、`plan_fn`（监工规划 ask 注入）、`game_project`。
 `persistent_work.inspect` 工具也支持 `verify_mode` / `checklist` 参数，可单独跑一次目检。
 
+## 通用目标解析（2026-12-22 大更新）
+
+根治三个"非通用性"病灶，全部收敛到 `resolve.py`，`start_work()` 统一调用：
+
+1. **@文件引用自动展开**：goal 里写 `@C:\path\brief.md` 或 `@/abs/brief.md`，自动读文件内容拼进目标；
+   多个引用全展开，文件不存在/读取失败明确标注，不静默吞掉；单文件上限 64KB 防撑爆 prompt。
+2. **项目路径不再写死**：从 goal 原文自动提取（正则找绝对路径，标注「项目/目录/路径/project」优先，
+   否则取第一个已存在目录）；没指定时在 `output_root` 下按「清洗后的目标前12字 + md5 前6位」
+   **确定性新建**项目目录——同一目标每次同一目录，续跑判断不会失效；不同目标互不污染。
+   注意：@引用文件里写的"建议目录"不算用户指定，避免被参考文档带偏。
+3. **文本创作类任务自动关监工**：按中英关键词判 `text` / `code`（文本词优先），
+   写小说/剧本/文案等默认不挂监工（截图对纯文本无意义、还占带宽）；代码/游戏类双卡下照常挂。
+   显式传 `project_path` / `force_watchdog` 可覆盖自动判断。
+
+`output_root` 构造时可传，也可用环境变量 `PERSISTENT_WORK_OUTPUT`，默认 `cwd/output`。
+`status()` 与 `_ai_start()` 返回 `task_type` / `project_auto` / 解析后的 `project_path`。
+
 ## 文件
 
 | 文件 | 职责 |
@@ -99,7 +116,8 @@ stop       只在 stop() / 预算 / 轮次上限触发
 | `trigger.py` | 对话触发解析：起停/进度/注入/审计 Y/N/续跑 Y/N，包装鲁棒，零副作用 |
 | `ctl.py` | 控制状态机：双卡审计询问 → 续跑询问 → Y/N 消费 → 审计版/普通版分流 + resume 标志，单实例互斥 |
 | `shot.py` | 监工的眼睛：一次性 HTTP + headless 截图 + base64 + 任意 URL 截图 + 代码/构建证据采集 + verify_mode 判据，有限超时 |
-| `mod.py` | 入口：组装三层，按网关 mode 自动决定挂不挂监工，暴露 6 个 AI 工具（含 resume_info） |
+| `resolve.py` | 通用目标解析：@引用展开、项目路径自动提取/确定性新建、任务类型判定与监工默认开关 |
+| `mod.py` | 入口：组装三层，按网关 mode + 任务类型决定挂不挂监工，暴露 6 个 AI 工具（含 resume_info） |
 
 ## 挂载
 
@@ -151,3 +169,5 @@ pt.start_work("把游戏渲染优化到 60fps", project_path="G:/my-game",
 对话触发/审计确认/截图解耦三层提炼自 `persistent_trigger.py`、`persistent_ctl.py`、`wd_shot.py` 与 8090 网关触发块（2026-12-21 实战），同样去掉了具体路径与角色数据，只留可复用的状态机与协议。
 
 监工大更新（三轮验收清单/只报失败项/双证据/通用截图/有限超时）提炼自 `persistent_engine_v2.py`、`wd_shot.py`、`wd_shot_mcp.py`（2026-12-21 傍晚实战迭代）。原版挂 ACP 会话 + 全量 browser MCP，多会话并发会卡死；这里保留能力、去掉 ACP/MCP 绑定与私有路径/角色数据，改为 inspect/plan 回调注入 + 纯 stdlib 证据采集，任何挂载方都能用。
+
+通用目标解析（@引用展开 / 路径自动提取与确定性新建 / 文本任务关监工）提炼自 `persistent_ctl.py` 的 `resolve_goal`（2026-12-22 根治三个写死病灶）；这里去掉了私有 output 目录默认值，改为可配置的 `output_root` 并补上 POSIX 路径与引用大小保护。
