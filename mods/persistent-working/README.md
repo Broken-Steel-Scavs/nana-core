@@ -65,6 +65,29 @@ stop       只在 stop() / 预算 / 轮次上限触发
 这三层让"模型既当运动员又当裁判"变成"模型只判本轮、引擎管调度停止、监工用眼睛说话"。
 控制层只做解析与决策，不碰文件/进程——实际启停由挂载方的注入函数完成。
 
+## 监工大更新（2026-12-21）
+
+从主人 G 盘实战版 `persistent_engine_v2.py` 移植的五块能力，全部通用化（不绑 ACP/MCP、纯 stdlib、inspect 回调注入）：
+
+1. **三轮规划出验收清单**：监工线程启动后先连拆三轮——第1轮规范类（命名/依赖/构建/可维护性），
+   第2轮补美术效果类（画面/UI/3D/动画/光影），第3轮验证合并 → 落盘 `watchdog_modules.json`。
+   三轮同构骨架保 KV 缓存。有清单且项目路径匹配时复用（续跑不重规划）；`replan=True` 强制重拆。
+2. **清单模式逐项验收，只报失败项**：第4轮起监工对着清单逐条检查，**通过的略过不写，只列没达标的**
+   （格式 `FAILS: 模块名: 具体问题 | …`），回灌更精简、省 token。spec 类看代码/文件证据、art 类看画面。
+3. **双证据 verify_mode**：`auto`（默认）按项目特征判——有 `dist/index.html` 或 `index.html` 走
+   `screenshot`（Edge 截图喂图），否则走 `build`（跑构建/编译输出）；也可显式指定。
+   无论哪类都采代码/文件/目录证据（目录树 + git 改动 + 报错日志 + 清单文件核对），
+   **绝不假装看图编画面**（那是幻觉）。非 web 项目（CLI/库/后端）从此能真实验收。
+4. **3 工具通用截图能力**：`screenshot_url`（任意 HTTP 页）/ `screenshot_window`（桌面窗口）/
+   `screenshot_file`（读图）——覆盖 web/GUI/任意项目，不写死项目路径、不绑具体浏览器 MCP。
+   本框架只提供底层能力（`shot.py` 的 `shoot_url` 等），挂载方可按需接成工具。
+5. **有限超时不静默卡死**：监工单轮默认 420s（`watchdog_timeout` 可调），空回复标
+   `verdict: timeout` 落盘，工作脑下一轮照常跑——杜绝旧方案无限等导致永久挂起。
+
+配置（构造 `PersistentThinkingMod` 时传）：`verify_mode="auto|screenshot|build"`、
+`watchdog_replan=True`、`watchdog_timeout=420`、`plan_fn`（监工规划 ask 注入）、`game_project`。
+`persistent_work.inspect` 工具也支持 `verify_mode` / `checklist` 参数，可单独跑一次目检。
+
 ## 文件
 
 | 文件 | 职责 |
@@ -72,10 +95,10 @@ stop       只在 stop() / 预算 / 轮次上限触发
 | `gateway_brain.py` | 网关推理客户端 + 单/双卡感知（`/health` 的 mode/gate/active/depth） |
 | `planner.py` | 规划驱动：连拆 2 轮 + 第 3 轮校验 → 模块清单；鲁棒 JSON 抠取 |
 | `engine.py` | 逐模块深耕主循环：READY/MORE、护栏、状态落盘、监工回灌；`load_resume_state()` 只读恢复历史进度 |
-| `watchdog.py` | 双卡监工：独立会话 + 四行结论解析 + 回灌行生成 |
+| `watchdog.py` | 双卡监工：三轮规划出验收清单 + 清单模式只报失败项 + 双证据判决解析 + 回灌 + 有限超时 |
 | `trigger.py` | 对话触发解析：起停/进度/注入/审计 Y/N/续跑 Y/N，包装鲁棒，零副作用 |
 | `ctl.py` | 控制状态机：双卡审计询问 → 续跑询问 → Y/N 消费 → 审计版/普通版分流 + resume 标志，单实例互斥 |
-| `shot.py` | 监工截图：一次性 HTTP + headless 截图 + base64 + 有限超时 |
+| `shot.py` | 监工的眼睛：一次性 HTTP + headless 截图 + base64 + 任意 URL 截图 + 代码/构建证据采集 + verify_mode 判据，有限超时 |
 | `mod.py` | 入口：组装三层，按网关 mode 自动决定挂不挂监工，暴露 6 个 AI 工具（含 resume_info） |
 
 ## 挂载
@@ -113,7 +136,7 @@ pt.start_work("把游戏渲染优化到 60fps", project_path="G:/my-game",
 
 **续跑细节**：`resume=True` 读 `modules.json` + `state.json`，校验项目路径匹配且 `rounds>0`，然后跳过拆解/验证、恢复轮次与模块进度，从上次 `current_module` 接着干。路径不匹配或模块清单缺失会安全退回全新规划。若上次已跑满旧上限，需传更大的 `max_rounds` 才会继续。`resume_info()` 是只读检测，不写任何文件。
 
-状态落在 `mods/persistent-working/.state/`：`state.json`（进度）、`modules.json`（定稿清单）、`watchdog.json`（监工最新结论）。该目录被 `.gitignore` 忽略。
+状态落在 `mods/persistent-working/.state/`：`state.json`（进度）、`modules.json`（工作脑定稿清单）、`watchdog.json`（监工最新结论，含 FAILS/fails）、`watchdog_modules.json`（监工三轮规划的验收清单 spec/art）。该目录被 `.gitignore` 忽略。
 
 ## 演示
 
@@ -126,3 +149,5 @@ pt.start_work("把游戏渲染优化到 60fps", project_path="G:/my-game",
 提炼自 `persistent_engine_v2.py`（主人 2026-12-20 定方向）：三条原则——模型只判自己每轮结果、拆不对就多拆两轮再校验、落盘纪律固化进每轮指令。通用化后去掉了具体项目路径/角色数据和浏览器实现。
 
 对话触发/审计确认/截图解耦三层提炼自 `persistent_trigger.py`、`persistent_ctl.py`、`wd_shot.py` 与 8090 网关触发块（2026-12-21 实战），同样去掉了具体路径与角色数据，只留可复用的状态机与协议。
+
+监工大更新（三轮验收清单/只报失败项/双证据/通用截图/有限超时）提炼自 `persistent_engine_v2.py`、`wd_shot.py`、`wd_shot_mcp.py`（2026-12-21 傍晚实战迭代）。原版挂 ACP 会话 + 全量 browser MCP，多会话并发会卡死；这里保留能力、去掉 ACP/MCP 绑定与私有路径/角色数据，改为 inspect/plan 回调注入 + 纯 stdlib 证据采集，任何挂载方都能用。

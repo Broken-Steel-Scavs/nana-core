@@ -42,7 +42,9 @@ class PersistentThinkingMod:
     def __init__(self, gateway=None, state_dir=None, log=None,
                  ask_fn=None, inspect_fn=None, watchdog_every=2,
                  max_rounds=320, budget_sec=28800, yield_wait=8, between=3,
-                 respect_busy=True, force_watchdog=None):
+                 respect_busy=True, force_watchdog=None,
+                 verify_mode="auto", watchdog_replan=False, watchdog_timeout=420,
+                 plan_fn=None, game_project=""):
         self.log = log or (lambda m: None)
         self.state_dir = state_dir or os.path.join(
             os.path.dirname(os.path.abspath(__file__)), ".state")
@@ -51,10 +53,16 @@ class PersistentThinkingMod:
         self.brain = GatewayBrain(gateway=gateway, log=self.log)
         self.ask_fn = ask_fn                 # 自测注入（规划+工作共用的 ask）
         self.inspect_fn = inspect_fn         # 自测/挂载方注入的监工 inspect
+        self.plan_fn = plan_fn               # 自测/挂载方注入的监工三轮规划 ask
         self.watchdog_every = watchdog_every
         self.max_rounds = max_rounds
         self.budget_sec = budget_sec
         self.force_watchdog = force_watchdog  # None=按网关 mode 自动；True/False 强制
+        # 监工大更新（2026-12-21）：verify_mode 双证据 / replan 强制重规划 / 有限超时
+        self.verify_mode = verify_mode or "auto"   # auto/screenshot/build
+        self.watchdog_replan = bool(watchdog_replan)
+        self.watchdog_timeout = int(watchdog_timeout) if watchdog_timeout else 420
+        self.game_project = game_project or ""
         self._worker = None
         self._goal = ""
         self._modules = None
@@ -136,10 +144,16 @@ class PersistentThinkingMod:
             wd = None
             wd_on = force_watchdog if force_watchdog is not None else self._decide_watchdog()
             if wd_on:
-                wd = Watchdog(goal, project_path, inspect=self.inspect_fn,
-                              brain=self.brain, log=self.log,
-                              result_path=os.path.join(self.state_dir, "watchdog.json"))
-                self.log("[持续工作] 双卡模式：已挂独立监工脑（每 %d 轮回灌）" % self.watchdog_every)
+                wd = Watchdog(
+                    goal, project_path, inspect=self.inspect_fn, plan_fn=self.plan_fn,
+                    brain=self.brain, log=self.log,
+                    result_path=os.path.join(self.state_dir, "watchdog.json"),
+                    modules_path=os.path.join(self.state_dir, "watchdog_modules.json"),
+                    verify_mode=self.verify_mode, replan=self.watchdog_replan,
+                    timeout=self.watchdog_timeout,
+                    game_project=self.game_project or project_path)
+                self.log("[持续工作] 双卡模式：已挂独立监工脑（三轮规划出验收清单，每 %d 轮按清单目检回灌）"
+                         % self.watchdog_every)
             else:
                 self.log("[持续工作] 单卡模式：不挂监工（避免抢带宽）")
             self.engine.watchdog = wd
@@ -243,23 +257,68 @@ class PersistentThinkingMod:
         action, reply = self.handle_chat(text, messages)
         return {"action": action, "reply": reply, "handled": bool(reply)}
 
-    def _ai_inspect(self, dist_dir, url=None, goal="", project_path="",
-                    module="", wait_sec=4, timeout=90):
-        """监工目检：截图 → 干净会话看图 → 四行判决。需浏览器 + dist 目录。"""
+    def _ai_inspect(self, dist_dir=None, url=None, goal="", project_path="",
+                    module="", wait_sec=4, timeout=90, verify_mode="auto",
+                    checklist=None):
+        """监工目检：按项目类型采证据（web 截图 / 非 web 构建）→ 干净会话判决。
+
+        双证据（2026-12-21）：verify_mode=auto 按项目特征判 screenshot/build；
+        代码/文件/目录证据无论哪类都采。checklist 非空时按验收清单逐项验收、
+        只报失败项（FAILS）。dist_dir 省略时从 project_path/dist 推。
+        """
+        from watchdog import build_watchdog_prompt, parse_watchdog, _read_json
+        _goal = goal or self._goal
+        _proj = project_path or getattr(self, "_goal_path", "")
+        if checklist is None:
+            cl_path = os.path.join(self.state_dir, "watchdog_modules.json")
+            cl_obj = _read_json(cl_path)
+            checklist = cl_obj.get("modules") if cl_obj else None
+        mode = _shot.detect_verify_mode(_proj, explicit=None if verify_mode == "auto" else verify_mode)
+        b64, evidence_text, notes = None, "", []
+        if dist_dir or url or mode == "screenshot":
+            try:
+                d = dist_dir or os.path.join(str(_proj).replace("\\", "/").rstrip("/"), "dist")
+                if os.path.isdir(d):
+                    b64 = _shot.shot_as_b64(d, url=url, wait_sec=wait_sec, timeout=timeout)
+                elif url:
+                    import tempfile
+                    fd, tmp = tempfile.mkstemp(suffix=".png", prefix="persist-inspect-")
+                    os.close(fd)
+                    try:
+                        _shot.shoot_url(url, tmp, wait_sec=wait_sec, timeout=timeout)
+                        with open(tmp, "rb") as f:
+                            import base64
+                            b64 = base64.b64encode(f.read()).decode("ascii")
+                    finally:
+                        try:
+                            os.remove(tmp)
+                        except OSError:
+                            pass
+                notes.append("截图成功")
+            except Exception as ex:  # noqa: BLE001
+                notes.append("截图失败:%s" % ex)
         try:
-            b64 = _shot.shot_as_b64(dist_dir, url=url, wait_sec=wait_sec, timeout=timeout)
+            evidence_text, note = _shot.collect_code_evidence(_proj, checklist=checklist)
+            notes.append(note)
+            if mode == "build":
+                bev, bnote = _shot.collect_build_evidence(_proj, timeout=min(timeout, 120))
+                evidence_text += "\n\n" + bev
+                notes.append(bnote)
         except Exception as ex:  # noqa: BLE001
-            return {"ok": False, "err": "截图失败: %s" % ex}
-        from watchdog import build_watchdog_prompt, parse_watchdog
-        prompt = build_watchdog_prompt(goal or self._goal, project_path or getattr(self, "_goal_path", ""),
-                                       {"name": module} if module else None, [], url or "")
+            notes.append("证据采集失败:%s" % ex)
+        prompt = build_watchdog_prompt(
+            _goal, _proj, {"name": module} if module else None, [], url or "",
+            verify_mode=mode, checklist=checklist)
+        if evidence_text:
+            prompt += "\n【本轮证据（代码/文件/目录/构建输出，请据此逐项验收）】\n" + evidence_text + "\n"
         reply = self.brain.ask(
-            "你是独立监工，只凭截图判决画面，不要调用任何工具。严格输出四行 "
-            "VERDICT/ISSUES/NEXT/DETAIL。", prompt, max_tokens=256, temperature=0.3,
-            fallback="", image_b64=b64)
+            "你是独立监工，只凭证据验收画面/构建，不要修改源码。严格输出判决四行。",
+            prompt, max_tokens=256, temperature=0.3, fallback="", image_b64=b64)
         wd = parse_watchdog(reply, 0)
         wd["ok"] = True
         wd["reply"] = reply
+        wd["verify_mode"] = mode
+        wd["notes"] = notes
         return wd
 
     def ai_tools(self):
@@ -311,18 +370,25 @@ class PersistentThinkingMod:
                  "required": ["text"]},
              "handler": self._ai_chat},
             {"name": "persistent_work.inspect",
-             "description": "Watchdog inspection: take a one-shot screenshot of a built dist "
-                            "directory, feed the image to a clean reasoning session and return a "
-                            "four-line verdict (VERDICT/ISSUES/NEXT/DETAIL). Needs a local "
-                            "headless browser; screenshot service starts and stops per call.",
+             "description": "Watchdog inspection: gather evidence by project type (web screenshot "
+                            "or non-web build output + code/file/dir evidence), feed it to a clean "
+                            "reasoning session and return a four-line verdict. With a checklist it "
+                            "verifies item by item and reports only failures (FAILS). verify_mode="
+                            "auto picks screenshot/build from the project; screenshot needs a local "
+                            "headless browser and the service starts/stops per call.",
              "parameters": {"type": "object", "properties": {
-                 "dist_dir": {"type": "string", "description": "built dist directory with index.html"},
+                 "dist_dir": {"type": "string", "description": "built dist directory with index.html "
+                                                               "(optional; inferred from project_path/dist)"},
                  "url": {"type": "string", "description": "optional external page URL"},
                  "goal": {"type": "string", "description": "goal to verify"},
                  "project_path": {"type": "string", "description": "project directory"},
                  "module": {"type": "string", "description": "module name under inspection"},
-                 "timeout": {"type": "integer", "description": "finite screenshot timeout seconds"}},
-                 "required": ["dist_dir"]},
+                 "timeout": {"type": "integer", "description": "finite screenshot timeout seconds"},
+                 "verify_mode": {"type": "string", "description": "auto/screenshot/build (default auto)"},
+                 "checklist": {"type": "array", "description": "optional acceptance checklist from "
+                                                               "watchdog_modules.json; when given, "
+                                                               "verify item by item, report only failures"}},
+                 "required": []},
              "handler": self._ai_inspect},
         ]
 
@@ -363,12 +429,21 @@ def _selfcheck():
             if "规划轮" in prompt:
                 return '{"modules":[{"id":"m1","name":"渲染","files":["a.js"],"plan":"光影"}]}'
             return "PROGRESS: 细化一处\nSTATUS: MORE\nNEXT: 继续"
+        def plan2(prompt):
+            if "第1" in prompt:
+                return '{"modules":[{"id":"s1","name":"代码规范","category":"spec","check":"命名统一"}]}'
+            if "第2" in prompt:
+                return ('{"modules":[{"id":"s1","name":"代码规范","category":"spec","check":"命名统一"},'
+                        '{"id":"a1","name":"画面","category":"art","check":"文字清晰"}]}')
+            return ('{"verdict":"ok","modules":[{"id":"s1","name":"代码规范","category":"spec","check":"命名统一"},'
+                    '{"id":"a1","name":"画面","category":"art","check":"文字清晰"}]}')
         pt2 = PersistentThinkingMod(
             gateway="http://127.0.0.1:1", state_dir=td, ask_fn=ask2,
             force_watchdog=True, watchdog_every=1, max_rounds=2, between=0,
-            respect_busy=False,
+            respect_busy=False, verify_mode="build", plan_fn=plan2,
             inspect_fn=lambda p: ("VERDICT: visible\nISSUES: none\nNEXT: 继续\nDETAIL: 画面正常"))
         assert pt2._decide_watchdog() is True
+        assert pt2.verify_mode == "build"
 
         # ---- 续跑：全新跑落盘后，resume_info 应检出，再续跑轮次接续 ----
         with tempfile.TemporaryDirectory() as td2:

@@ -1,7 +1,7 @@
 {
   "name": "persistent-working",
-  "version": "1.0.0",
-  "summary": "规划驱动的持续工作引擎：一句话目标→拆模块→逐模块循环深耕，单卡/双卡自适应",
+  "version": "1.1.0",
+  "summary": "规划驱动的持续工作引擎：一句话目标→拆模块→逐模块循环深耕；双卡监工三轮规划出验收清单、按清单逐项目检只报失败项、web截图/非web构建双证据、有限超时",
   "entry": "mod.py",
   "provides": [
     "persistent_work.start_work",
@@ -14,7 +14,7 @@
   "hooks": [],
   "mode_aware": {
     "single": "工作脑串行深耕，不挂监工",
-    "dual": "工作脑 + 独立监工脑两会话，结论回灌"
+    "dual": "工作脑 + 独立监工脑两会话；监工三轮规划出验收清单(spec/art)，每N轮按清单逐项目检只报失败项(FAILS)回灌，web截图/非web构建双证据，单轮有限超时"
   },
   "runtime_state": ".state/",
   "stdlib_only": true,

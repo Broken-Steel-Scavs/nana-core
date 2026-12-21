@@ -88,6 +88,21 @@ def make_ask():
     return ask
 
 
+def make_plan():
+    """假监工三轮规划（三轮同骨架，瞬间返回，不走 mock 网关）。验证规划→清单落盘。"""
+    out = [
+        '{"modules":[{"id":"s1","name":"代码规范","category":"spec","check":"命名统一"}]}',
+        '{"modules":[{"id":"s1","name":"代码规范","category":"spec","check":"命名统一"},'
+        '{"id":"a1","name":"画面","category":"art","check":"文字清晰"}]}',
+        '{"verdict":"ok","modules":[{"id":"s1","name":"代码规范","category":"spec","check":"命名统一"},'
+        '{"id":"a1","name":"画面","category":"art","check":"文字清晰"}]}',
+    ]
+    it = iter(out)
+    def plan(prompt):
+        return next(it, out[-1])
+    return plan
+
+
 def run_mode(label, backends, expect_mode, expect_watchdog):
     print("\n" + "=" * 58)
     print("[%s] 后端数=%d 期望 mode=%s 期望监工=%s" % (
@@ -109,7 +124,7 @@ def run_mode(label, backends, expect_mode, expect_watchdog):
     with tempfile.TemporaryDirectory() as td:
         inspect_calls = []
         pt = PersistentThinkingMod(
-            gateway=GW, state_dir=td, ask_fn=make_ask(),
+            gateway=GW, state_dir=td, ask_fn=make_ask(), plan_fn=make_plan(),
             inspect_fn=lambda p: (inspect_calls.append(p) or
                                   "VERDICT: visible\nISSUES: none\nNEXT: 继续深化\nDETAIL: 画面正常"),
             watchdog_every=2, max_rounds=5, between=0, respect_busy=False,
