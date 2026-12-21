@@ -15,7 +15,7 @@
 > Do NOT run the bare skeleton alone, do NOT hand-write your own MODs or use CORE_MODS to trim the set,
 > and do NOT treat examples/demo.py's mock backend as a real install.
 > To get the same experience shown on the project home page — memory, persona, persistent work — you must install the full MOD set AND connect my own real model/backend.
-> Handle cloning, the doctor.py check, full install, startup and verification yourself (success = GET /capabilities shows 7 MODs and 25 tools), then tell me how to talk to it.
+> Handle cloning, the doctor.py check, full install, startup and verification yourself (success = GET /capabilities shows 7 MODs and 29 tools), then tell me how to talk to it.
 > ```
 >
 > **Why the insistence on "full MOD set"**: `bootstrap.py` with no arguments installs all 7 MODs by default — that is the complete form behind the "same experience" claim. The skeleton alone is a **persona-free** gateway: running only it gives you a "can chat but has no memory and no persona" shell. `CORE_MODS` trimming, mock backends, and hand-written MODs do not reproduce the advertised experience and are not what this project promises. Results vary with hardware and model; the numbers on the home page were measured on 2080S + RX590 + Qwen4-35B-A3B.
@@ -163,7 +163,7 @@ curl -X POST http://127.0.0.1:8090/invoke -H "Content-Type: application/json" \
   -d '{"tool":"memory.add","arguments":{"content":"user likes tea","category":"core"}}'
 ```
 
-The skeleton's **AI control plane** has three endpoints: `/capabilities` (capability overview), `/tools` (standard tool array), `/invoke` (unified call). Every MOD declares `ai_tools()` — **25 tools** register with the skeleton. An AI assistant reads `AGENTS.md` then discovers/calls everything autonomously, no source reading. With real backends set `CORE_BACKENDS` (no mock started); `CORE_MODS` selects a subset.
+The skeleton's **AI control plane** has three endpoints: `/capabilities` (capability overview), `/tools` (standard tool array), `/invoke` (unified call). Every MOD declares `ai_tools()` — **29 tools** register with the skeleton. An AI assistant reads `AGENTS.md` then discovers/calls everything autonomously, no source reading. With real backends set `CORE_BACKENDS` (no mock started); `CORE_MODS` selects a subset.
 
 ## Quick Start
 

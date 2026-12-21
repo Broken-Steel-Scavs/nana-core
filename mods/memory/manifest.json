@@ -1,9 +1,9 @@
 {
   "name": "memory",
   "version": "0.1.0",
-  "description": "Layered memory MOD: L0 core (pinned, always-on) + L1 episodic (BM25 topic recall) + L2 archive. SQLite + bigram inverted index, pure stdlib. Provides the 'recall' bus service.",
+  "description": "Layered memory MOD: L0 core (pinned, always-on) + L1 episodic (BM25 topic recall) + L2 archive. SQLite + bigram inverted index, pure stdlib. Time-decay forgetting with core immunity, capacity cap and explicit forget/groom. Provides the 'recall' bus service.",
   "hooks": ["on_request", "on_response"],
-  "provides": ["recall"],
+  "provides": ["recall", "forget"],
   "requires": [],
   "entry": "mod.py",
   "config": {
@@ -12,6 +12,11 @@
     "MEMORY_L1_BUDGET": "L1 recall char budget (default 1000)",
     "MEMORY_TOP_K": "max recalled items (default 6)",
     "MEMORY_WRITE_BACK": "1=write each turn to episodic (default 0)",
-    "MEMORY_INJECT": "0=disable context injection (default 1)"
+    "MEMORY_INJECT": "0=disable context injection (default 1)",
+    "MEMORY_HALF_LIFE_DAYS": "effective heat halves every N days without recall (default 30)",
+    "MEMORY_REHEAT": "min heat a recalled memory is reheated to (default 1)",
+    "MEMORY_CAP": "max L1 episodic entries before groom archives cold ones (default 500)",
+    "MEMORY_ARCHIVE_BELOW": "effective heat below this is forgotten, not just archived (default 0.25)",
+    "MEMORY_MIN_AGE_DAYS": "never forget/archive entries younger than this (default 7)"
   }
 }

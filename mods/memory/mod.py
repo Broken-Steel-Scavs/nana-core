@@ -130,6 +130,25 @@ class MemoryMod:
     def archive(self, rid):  return self.store.archive(rid)
     def activate(self, rid): return self.store.activate(rid)
 
+    # ---- forgetting (direct API) ----------------------------------------
+    def forget(self, rid):
+        """Permanently delete one memory. core is refused."""
+        return self.store.forget(rid)
+
+    def decay(self):
+        """Fix time decay into stored heat (core immune)."""
+        return self.store.decay()
+
+    def groom(self, cap=None, min_age_days=None, archive_below=None, apply=True):
+        """One forgetting pass: archive cold L1, forget the coldest. core immune."""
+        return self.store.groom(cap=cap, min_age_days=min_age_days,
+                                archive_below=archive_below, apply=apply)
+
+    def forget_preview(self, cap=None, min_age_days=None, archive_below=None):
+        """Dry-run of groom(): report what would be archived/forgotten, no writes."""
+        return self.store.forget_preview(cap=cap, min_age_days=min_age_days,
+                                         archive_below=archive_below)
+
     def status(self):
         s = self.store.stats()
         s.update({
@@ -165,6 +184,39 @@ class MemoryMod:
              "description": "Inspect memory store stats (counts, budgets, call counters).",
              "parameters": {"type": "object", "properties": {}},
              "handler": self.status},
+            {"name": "memory.forget_preview",
+             "description": "Dry-run of forgetting: show which L1 memories would be archived "
+                            "or permanently forgotten by a groom pass. No changes are made. "
+                            "Use this BEFORE memory.groom to review the plan.",
+             "parameters": {"type": "object", "properties": {
+                 "cap": {"type": "integer", "description": "max L1 entries to keep (default 500)"},
+                 "min_age_days": {"type": "number", "description": "only entries older than this (default 7)"},
+                 "archive_below": {"type": "number", "description": "effective-heat threshold below which entries are forgotten (default 0.25)"}},
+                 "required": []},
+             "handler": self.forget_preview},
+            {"name": "memory.groom",
+             "description": "Run one forgetting pass: archive cold L1 memories to L2 (recoverable) "
+                            "and permanently forget the coldest/oldest. L0 core memories are "
+                            "never touched. Preview first with memory.forget_preview.",
+             "parameters": {"type": "object", "properties": {
+                 "cap": {"type": "integer", "description": "max L1 entries to keep (default 500)"},
+                 "min_age_days": {"type": "number", "description": "only entries older than this (default 7)"},
+                 "archive_below": {"type": "number", "description": "effective-heat threshold below which entries are forgotten (default 0.25)"}},
+                 "required": []},
+             "handler": self.groom},
+            {"name": "memory.forget",
+             "description": "Permanently delete one memory by id. L0 core memories are refused "
+                            "(use archive instead). Destructive and irreversible.",
+             "parameters": {"type": "object", "properties": {
+                 "id": {"type": "integer", "description": "memory id to forget"}},
+                 "required": ["id"]},
+             "handler": self.forget},
+            {"name": "memory.decay",
+             "description": "Fix time decay into stored heat: memories not recalled recently lose "
+                            "heat. L0 core is immune. Usually you do not need this — freshness is "
+                            "computed on the fly; call it only to persist decayed heat.",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self.decay},
         ]
 
 

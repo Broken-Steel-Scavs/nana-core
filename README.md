@@ -15,7 +15,7 @@
 > 请严格照仓库的 AGENTS.md / SKILL.md 做：用 python bootstrap.py 一次装配全部 7 个官方 MOD（人格/记忆/情绪/桌面/整合/持续工作/意识流），
 > 不要只跑裸骨架，不要自己手写 MOD 或改 CORE_MODS 裁剪，不要拿 examples/demo.py 的 mock 后端当成装好了。
 > 要跑出和项目主页同款的效果（有记忆、有人格、能持续工作），必须装全套 MOD 并接我自己的真实模型/后端。
-> 你负责 clone、体检（doctor.py）、装全套、启动、验证（GET /capabilities 看到 7 个 MOD 和 25 个工具才算成功），最后告诉我怎么跟它说话。
+> 你负责 clone、体检（doctor.py）、装全套、启动、验证（GET /capabilities 看到 7 个 MOD 和 29 个工具才算成功），最后告诉我怎么跟它说话。
 > ```
 >
 > **为什么反复强调"全套 MOD"**：`bootstrap.py` 不带参数时默认装全部 7 个 MOD，这就是"同款效果"的完整形态；骨架本身是**零人格**的网关，只跑骨架会得到一个"能对话但没有记忆、没有人格"的空壳。`CORE_MODS` 裁剪、mock 后端、自己手搓的 MOD 都跑不出同款效果，也不是本项目承诺的效果——请别把演示当成品。硬件和模型不同，具体表现会有差异，主页数据是在 2080S + RX590 + Qwen4-35B-A3B 上实测的。
@@ -163,7 +163,7 @@ curl -X POST http://127.0.0.1:8090/invoke -H "Content-Type: application/json" \
   -d '{"tool":"memory.add","arguments":{"content":"主人喜欢喝茶","category":"core"}}'
 ```
 
-骨架的 **AI 控制面**有三个端点：`/capabilities`（能力全景）、`/tools`（标准工具数组）、`/invoke`（统一调用）。每个 MOD 声明 `ai_tools()`，共 **25 个工具**注册到骨架。AI 助手读 `AGENTS.md` 后即可 autonomous 发现并调用全部能力，无需读源码。有真实后端时设 `CORE_BACKENDS` 即不再起 mock；`CORE_MODS` 可只装指定 MOD。
+骨架的 **AI 控制面**有三个端点：`/capabilities`（能力全景）、`/tools`（标准工具数组）、`/invoke`（统一调用）。每个 MOD 声明 `ai_tools()`，共 **29 个工具**注册到骨架。AI 助手读 `AGENTS.md` 后即可 autonomous 发现并调用全部能力，无需读源码。有真实后端时设 `CORE_BACKENDS` 即不再起 mock；`CORE_MODS` 可只装指定 MOD。
 
 ## 快速开始
 

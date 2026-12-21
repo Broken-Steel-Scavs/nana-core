@@ -17,6 +17,11 @@ Design tradeoffs (ported from a battle-tested personal assistant, generalized):
   - Write path add(): dedup -> index -> persist (expensive work once).
     Read path recall(): inverted lookup -> BM25 -> top-N under a char budget.
     Swapping in a different ranking engine later only touches _bm25/_inverted.
+  - Forgetting: effective heat decays with time since last recall (a memory
+    you never revisit fades); core (L0) is immune. recall() re-heats hits.
+    groom() enforces a capacity cap by archiving cold entries and forgetting
+    the coldest/oldest beyond that. Nothing is deleted implicitly — every
+    destructive step is explicit and previewable via forget_preview().
 
 No automatic backups (runtime state is disposable; keep it out of git).
 DB path is env-overridable via MEMORY_DB; default sits under .state/ (gitignored).
@@ -51,6 +56,17 @@ SOURCE_LABELS = {
 L0_HEADER = "[Long-term memory · always remembered]"
 L1_HEADER = "[Relevant memories recalled just now]"
 
+# Forgetting policy (env-overridable). Mimics human forgetting:
+#   - effective heat halves every FORGET_HALF_LIFE days without a recall;
+#   - each recall re-heats to at least FORGET_REHEAT (a revisited memory sticks);
+#   - core memories never decay (identity/relationship is permanent);
+#   - above the cap, cold episodic entries are archived first, then forgotten.
+FORGET_HALF_LIFE = float(os.environ.get("MEMORY_HALF_LIFE_DAYS", "30"))
+FORGET_REHEAT = int(os.environ.get("MEMORY_REHEAT", "1"))
+FORGET_CAP = int(os.environ.get("MEMORY_CAP", "500"))
+FORGET_ARCHIVE_BELOW = float(os.environ.get("MEMORY_ARCHIVE_BELOW", "0.25"))
+FORGET_MIN_AGE_DAYS = float(os.environ.get("MEMORY_MIN_AGE_DAYS", "7"))
+
 _PUNCT = re.compile(r"[\s\W_]+", re.UNICODE)
 _SECRET = re.compile(r"(api[_-]?key|token|password|passwd|secret|sk-[A-Za-z0-9])", re.I)
 
@@ -68,6 +84,34 @@ def normalize(s):
 
 def fingerprint(s):
     return hashlib.sha256(normalize(s).encode("utf-8")).hexdigest()
+
+
+def _age_days(ts, now=None):
+    """Days elapsed since a 'YYYY-MM-DD HH:MM:SS' timestamp. 0 if unparsable/future."""
+    if not ts:
+        return 0.0
+    try:
+        t = time.mktime(time.strptime(ts, "%Y-%m-%d %H:%M:%S"))
+        return max(0.0, ((now if now is not None else time.time()) - t) / 86400.0)
+    except Exception:
+        return 0.0
+
+
+def effective_heat(row, now=None, half_life=None):
+    """Heat after time decay: heat * 0.5 ** (age / half_life).
+
+    Age is measured from the LAST RECALL (or creation if never recalled), so a
+    memory that keeps getting revisited stays warm. core entries are immune and
+    return +inf so they can never be archived/forgotten.
+    """
+    if row["category"] == CAT_CORE:
+        return float("inf")
+    heat = row["heat"] or 0
+    hl = half_life or FORGET_HALF_LIFE
+    if hl <= 0:
+        return float(heat)
+    age = _age_days(row["last_recall"] or row["created_at"], now)
+    return float(heat) * (0.5 ** (age / hl))
 
 
 def source_label(source):
@@ -309,6 +353,108 @@ class MemoryStore:
     def pin(self, rid):      return self._set_category(rid, CAT_CORE)
     def archive(self, rid):  return self._set_category(rid, CAT_ARCHIVE)
     def activate(self, rid): return self._set_category(rid, CAT_EPISODIC)
+
+    # ---- forgetting ------------------------------------------------------
+    def forget(self, rid):
+        """Permanently delete one memory (core entries are refused)."""
+        with self._lock:
+            with self._session() as c:
+                row = c.execute("SELECT category FROM memories WHERE id=?", (rid,)).fetchone()
+                if not row:
+                    return {"ok": False, "action": "missing", "id": rid}
+                if row["category"] == CAT_CORE:
+                    return {"ok": False, "action": "refused_core", "id": rid,
+                            "message": "core memories are permanent; archive() instead"}
+                c.execute("DELETE FROM memories WHERE id=?", (rid,))
+            self._dirty = True
+            return {"ok": True, "action": "forgotten", "id": rid}
+
+    def decay(self, now=None):
+        """Fix the time-decay into stored heat. Revisited memories keep their heat.
+
+        Returns {"decayed": N, "reheated": N}. core untouched. This is a
+        normalization step — viewing freshness can also be computed on the fly
+        by effective_heat() without calling this.
+        """
+        with self._lock:
+            decayed = reheated = 0
+            with self._session() as c:
+                rows = c.execute(
+                    "SELECT id, heat, category, created_at, last_recall FROM memories").fetchall()
+                for r in rows:
+                    if r["category"] == CAT_CORE:
+                        continue
+                    eff = effective_heat(r, now=now)
+                    target = max(0, int(round(eff)))
+                    if target < (r["heat"] or 0):
+                        decayed += 1
+                    elif target > (r["heat"] or 0):
+                        reheated += 1
+                    c.execute("UPDATE memories SET heat=? WHERE id=?", (target, r["id"]))
+            return {"decayed": decayed, "reheated": reheated}
+
+    def forget_preview(self, cap=None, min_age_days=None, archive_below=None, now=None):
+        """Dry-run of groom(): report what WOULD be archived/forgotten. No writes.
+
+        Policy: consider only episodic (L1) entries older than min_age_days.
+        Sort by effective heat ascending. The coldest beyond `cap` are archived
+        (L2, still on disk, recoverable); of those, the very coldest are flagged
+        forgotten (permanently deleted). core and archive are never touched.
+        """
+        cap = FORGET_CAP if cap is None else cap
+        min_age = FORGET_MIN_AGE_DAYS if min_age_days is None else min_age_days
+        below = FORGET_ARCHIVE_BELOW if archive_below is None else archive_below
+        with self._lock:
+            with self._session() as c:
+                rows = c.execute(
+                    "SELECT * FROM memories WHERE category=?", (CAT_EPISODIC,)).fetchall()
+            now = now if now is not None else time.time()
+            cand = []
+            for r in rows:
+                age = _age_days(r["last_recall"] or r["created_at"], now)
+                if age < min_age:
+                    continue
+                eff = effective_heat(r, now=now)
+                cand.append({"id": r["id"], "content": r["content"],
+                             "heat": r["heat"] or 0, "effective_heat": round(eff, 3),
+                             "age_days": round(age, 1)})
+            cand.sort(key=lambda x: (x["effective_heat"], x["age_days"] * -1))
+            overflow = max(0, len(cand) - cap)
+            to_archive = cand[:overflow]
+            to_forget = [x for x in to_archive if x["effective_heat"] < below]
+            return {
+                "episodic_count": len(rows), "cap": cap,
+                "archive": to_archive, "forget": to_forget,
+                "policy": {"half_life_days": FORGET_HALF_LIFE,
+                           "min_age_days": min_age, "archive_below": below},
+            }
+
+    def groom(self, cap=None, min_age_days=None, archive_below=None, now=None,
+              apply=True):
+        """Run one forgetting pass. Returns the preview plus what was applied.
+
+        With apply=False this is exactly forget_preview(). core/archive immune.
+        """
+        plan = self.forget_preview(cap=cap, min_age_days=min_age_days,
+                                   archive_below=archive_below, now=now)
+        if not apply:
+            plan["applied"] = {"archived": 0, "forgotten": 0}
+            return plan
+        archived, forgotten = 0, 0
+        with self._lock:
+            with self._session() as c:
+                for item in plan["archive"]:
+                    c.execute("UPDATE memories SET category=? WHERE id=? AND category=?",
+                              (CAT_ARCHIVE, item["id"], CAT_EPISODIC))
+                    archived += 1
+                for item in plan["forget"]:
+                    c.execute("DELETE FROM memories WHERE id=? AND category!=?",
+                              (item["id"], CAT_CORE))
+                    forgotten += 1
+            if archived or forgotten:
+                self._dirty = True
+        plan["applied"] = {"archived": archived, "forgotten": forgotten}
+        return plan
 
     def stats(self):
         with self._lock:

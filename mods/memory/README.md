@@ -24,6 +24,19 @@
 - 去重：SHA256 精确指纹 + bigram Jaccard 近似（默认阈值 0.88）。近似命中时可 `branch`（保留新信息为子条）/`ref`（只强化）/`skip`/`keep`。
 - 索引是可从库重建的缓存；换排序引擎只需替换 `_bm25` / `_inverted`，对外接口不变。
 
+## 遗忘机制（模拟人脑）
+
+记忆不是只进不出的。有效热度 `effective_heat = heat × 0.5^(距上次回忆天数 / 半衰期)`：
+
+- **时间衰减**：越久没被想起越淡。半衰期默认 30 天——60 天没想起，热度剩 1/4。
+- **回忆加热**：被 `recall()` 命中的记忆会重新加热，反复想起的记得牢。
+- **core 免疫**：L0 核心（身份/关系）有效热度恒为 ∞，永不衰减、永不淘汰。
+- **容量淘汰** `groom()`：L1 条数超过 `cap`（默认 500）时，先按有效热度从低到高**归档**到 L2（留盘、可 `activate()` 拉回），极冷的（`effective_heat < archive_below`，默认 0.25）再**彻底遗忘**。
+- **最小年龄保护**：`min_age_days`（默认 7）以内的新记忆不会被淘汰。
+- **一切显式、可预览**：绝不后台偷偷删。`forget_preview()` 是纯只读的预演，先看要删什么，再决定 `groom()` 是否执行。
+
+> 默认不会自动跑 `groom()` —— 何时遗忘由调用方（AI 助手/宿主）决定。想定期整理就定时调 `memory.groom`。
+
 ## 挂载
 
 ```python
@@ -41,6 +54,12 @@ mem.add("The user's name is Sam.", source="chat", category="core")   # L0
 mem.add("Sam likes green tea.", source="chat")                        # L1
 mem.pin(2)      # 把某条提升到 L0
 mem.archive(3)  # 降级到 L2
+
+# 遗忘：先看预演，再执行
+plan = mem.forget_preview(cap=500)         # 只读，返回将要归档/遗忘的条目
+result = mem.groom(cap=500)                # 执行：冷 L1 归档，极冷的彻底删除
+mem.forget(7)                              # 永久删除单条（core 会被拒绝）
+mem.decay()                                # 把时间衰减固化到 heat（一般无需手动）
 ```
 
 其它 MOD 读记忆**不直接 import 本 MOD**，而是向骨架喊召回：
@@ -62,6 +81,11 @@ hits = server.bus_recall("what does Sam drink?", top_k=6, budget_chars=1000)
 | `MEMORY_TOP_K` | `6` | 最多召回条数 |
 | `MEMORY_WRITE_BACK` | `0` | `1`=每轮把用户话写回 L1（近似命中只强化） |
 | `MEMORY_INJECT` | `1` | `0`=关闭上下文注入（只做 provider） |
+| `MEMORY_HALF_LIFE_DAYS` | `30` | 有效热度半衰期（天），越久没想起越淡 |
+| `MEMORY_REHEAT` | `1` | recall 命中时的最低加热值 |
+| `MEMORY_CAP` | `500` | L1 条数上限，超过则淘汰冷记忆 |
+| `MEMORY_ARCHIVE_BELOW` | `0.25` | 有效热度低于此值，归档后还会彻底遗忘 |
+| `MEMORY_MIN_AGE_DAYS` | `7` | 新记忆保护期，此天数内不淘汰 |
 
 ## 隐私
 
@@ -72,12 +96,17 @@ hits = server.bus_recall("what does Sam drink?", top_k=6, budget_chars=1000)
 ## 演示
 
 ```bash
-python examples/demo_memory.py
+python examples/demo_memory.py          # L0/L1 分层注入 + bus_recall
+python examples/demo_memory_forget.py   # 遗忘：时间衰减 / core 免疫 / 容量淘汰 / 显式删除
 ```
 
-无需 GPU/网络，自动起 mock 后端，打印 L0/L1 注入结果、`bus_recall` 命中、health 状态，跑完自动清理。
+无需 GPU/网络。前者自动起 mock 后端；后者纯本地库演示时间流逝与遗忘决策，跑完自动清理。
+
+## AI 可调用工具
+
+`memory.forget_preview` / `memory.groom` / `memory.forget` / `memory.decay` 已注册到 `/tools`，AI 助手可直接调用。**标准流程：先 `forget_preview` 预览 → 确认 → `groom` 执行。**
 
 ## 接口
 
-`MemoryStore`（`store.py`）：`add` / `recall` / `core` / `recent` / `context_block_split` / `pin` / `archive` / `activate` / `stats`。
+`MemoryStore`（`store.py`）：`add` / `recall` / `core` / `recent` / `context_block_split` / `pin` / `archive` / `activate` / `forget` / `decay` / `forget_preview` / `groom` / `stats`；模块级 `effective_heat(row)`。
 `MemoryMod`（`mod.py`）：上述全部 + `recall()`（总线 provider）。
