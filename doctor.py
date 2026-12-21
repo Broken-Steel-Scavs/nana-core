@@ -280,6 +280,11 @@ def startup_hint(gpus):
     """按 gpu_mode 给出正确的启动方式（把踩过的坑写成 AI 助手可直接转述的话）。"""
     mode = gpu_mode(gpus)
     amd = any(g.get("vendor") == "amd" for g in (gpus or []))
+    env_hint = ("★ Windows 下启动 llama-server 前必须设 $env:GGML_VK_ALLOW_GRAPHICS_QUEUE = '0'"
+                "（每个启动脚本、总控脚本都要设）。缺了它 ggml 后端初始化会抢图形队列，"
+                "CUDA 加载大模型时堆损坏 0xc0000374，进程约 15s 崩在 threadpool init 之后——"
+                "表现像'被秒杀'其实是自崩，不是外部杀进程。"
+                "排查：应用事件日志 Id=1000、异常码 0xc0000374。")
     if mode == "dual":
         lines = [
             "检测到两张独立显卡：应起两个独立 llama-server 进程，各绑一卡（8080 主卡 + 8082 副卡），"
@@ -289,6 +294,7 @@ def startup_hint(gpus):
             "★ 检测只看硬件，别看当前端口是否在跑：曾有个漏了 -dev Vulkan1 的进程占着 8082，"
             "看着像双卡其实压在主卡上。判定以本体检的 gpu_mode 为准。",
         ]
+        lines.append(env_hint)
         if amd:
             lines.append("副卡是 AMD/Radeon：走 Vulkan 后端，启动参数必须带 -dev Vulkan1；"
                          "显存紧时 KV 用 q4_0、MoE cache 降到 1024、视觉投影留显存。")
@@ -299,7 +305,7 @@ def startup_hint(gpus):
         return lines
     if mode == "single":
         return ["检测到一张独立显卡：起一个 llama-server 绑 8080，CORE_BACKENDS 填一个后端即可，"
-                "闸门会自动关闭。"]
+                "闸门会自动关闭。", env_hint]
     return ["未检测到独立显卡：走纯 CPU 模式，调 cpu.inspect / cpu.plan 拿 -ngl 0 的降级方案，"
             "不要硬上 MoE 大模型。"]
 
