@@ -36,13 +36,16 @@ import urllib.error
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from gateway import context
+from gateway import context, time_context, continue_gen
 from gateway.queue import InferenceQueue, QueueTimeout
 from dispatch.dispatcher import Dispatcher, PrefillGate
 
 PORT = int(os.environ.get("CORE_PORT", "8090"))
 MODEL = os.environ.get("CORE_MODEL", "local")
 GATE_ENABLED = os.environ.get("CORE_PREFILL_GATE", "1") != "0"
+# 非流式防截断续写：上游 finish_reason=length 时自动「接着说」并拼接。
+# 流式靠 ensure_budget 抬高天花板兜底（已推出的 delta 无法收回）。CORE_CONTINUE=0 关。
+CONTINUE_ENABLED = os.environ.get("CORE_CONTINUE", "1") != "0"
 
 # 后端列表：环境变量覆盖，否则单卡默认 8080
 try:
@@ -135,6 +138,19 @@ def register_tool(name, schema, handler, mod=None):
     s.setdefault("description", "")
     s.setdefault("parameters", {"type": "object", "properties": {}})
     TOOLS[name] = {"schema": s, "handler": handler, "mod": mod}
+
+
+# 骨架内置工具：时间上下文。零人格、纯本地，供 AI/客户端查询「现在什么时候」。
+# 不注入 system 前缀（那会破坏前缀缓存）——调用方自行决定放哪。
+register_tool(
+    "core.time_context",
+    {"name": "core.time_context",
+     "description": "Get current date/time context (full + light segment). Pure local, "
+                    "no model call. Inject into the user turn, not the system prefix, "
+                    "to keep llama.cpp prefix caching intact. CORE_TIME_CONTEXT=0 disables.",
+     "parameters": {"type": "object", "properties": {}, "required": []}},
+    lambda: time_context.status(),
+    mod="core")
 
 
 def register_hook(name, fn):
@@ -321,6 +337,8 @@ class Handler(BaseHTTPRequestHandler):
                 "queue": QUEUE.stats(),
                 "dispatch": DISPATCHER.stats(),
                 "gate": GATE.stats() if GATE else {"enabled": False, "reason": "single-backend"},
+                "continue": {"enabled": CONTINUE_ENABLED, "floor": continue_gen.FLOOR,
+                             "probe_max": continue_gen.PROBE_MAX, "max_rounds": continue_gen.MAX_ROUNDS},
                 "hooks": {k: len(v) for k, v in HOOKS.items()},
                 "services": {k: len(v) for k, v in SERVICES.items()},
                 "tools": len(TOOLS),
@@ -405,17 +423,61 @@ class Handler(BaseHTTPRequestHandler):
 
     def _proxy(self, backend, payload, stream, gate_held):
         url = backend["url"].rstrip("/") + "/chat/completions"
+        # 抬高过低的 max_tokens（探活 <=16 尊重原值）。天花板不是消耗，抬高几乎免费。
+        try:
+            continue_gen.ensure_budget(payload)
+        except Exception:
+            pass
         # 剥掉骨架内部字段（以下划线开头），不转发给上游模型
         clean = {k: v for k, v in payload.items() if not k.startswith("_")}
-        data = json.dumps(clean, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+
+        def fetch_once(body):
+            """Return parsed JSON dict from one upstream call (non-stream)."""
+            cl = {k: v for k, v in body.items() if not k.startswith("_")}
+            data = json.dumps(cl, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(url, data=data,
+                                         headers={"Content-Type": "application/json"})
+            up = urllib.request.urlopen(req, timeout=600)
+            try:
+                return json.loads(up.read())
+            finally:
+                up.close()
+
+        if not stream:
+            # 非流式：读完整响应，若被 max_tokens 截断且无工具调用，自动续写拼接。
+            try:
+                obj = fetch_once(clean)
+            except Exception as e:
+                self._json(502, {"error": "upstream: %s" % e})
+                return
+            if gate_held:
+                GATE.release(backend["name"])
+                gate_held = False
+            run_hook("on_first_token", backend["name"])
+            rounds = 0
+            if CONTINUE_ENABLED and not continue_gen.is_probe(clean):
+                try:
+                    obj, rounds = continue_gen.continue_nonstream(
+                        clean, fetch_once, first_obj=obj)
+                except Exception as e:
+                    sys.stderr.write("[core] continue skipped: %s\n" % e)
+            if rounds:
+                sys.stderr.write("[core] continued %d round(s) for %s\n" % (
+                    rounds, backend["name"]))
+            self._json(200, obj)
+            return
+
+        # 流式：边推边转发，首 chunk 释放闸门（续写靠抬高天花板兜底，不动字节流）
         try:
+            data = json.dumps(clean, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(url, data=data,
+                                         headers={"Content-Type": "application/json"})
             up = urllib.request.urlopen(req, timeout=600)
         except Exception as e:
             self._json(502, {"error": "upstream: %s" % e})
             return
         self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream" if stream else "application/json; charset=utf-8")
+        self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         first = True
         try:

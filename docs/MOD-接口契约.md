@@ -83,6 +83,7 @@ L2 archive  归档 → 不注入，留盘
   - 跨进程增量刷新：每次读写前只重放其它进程新写的事件文件（按文件名去重，ref 非幂等）。
   - 高级能力经 `memory.boolean_query` / `memory.graph` 两个 AI 工具暴露；sqlite 模式下优雅降级返回提示。
   - 快照是可丢弃缓存（非备份），不做自动备份——遵守"禁止乱留备份"规矩。
+- **长文本分块内化**（`ingest.py`）：`memory.add` 单条有 400 字上限，0~10k 长经历会整条丢失。`memory.ingest` 先按语义边界（段落>句末>分句>逗号>硬切）切成 <=380 字原子块（不重叠不丢字），逐块走正常 add() 去重；`dry_run=true` 只看分块。纯函数 chunk() 不写库，两引擎通用。
 
 ## 桌面组件 MOD（`mods/desktop-panel/`）
 
@@ -157,9 +158,23 @@ L2 archive  归档 → 不注入，留盘
 - `GET /v1/thinking?req_id=...&cursor=...` 返回 SSE 流；`CORE_THINKING=0` 关闭。
 - `/invoke` 的工具钩子（`on_tool_call`/`on_tool_result`）和 chat 请求的 `on_session_start` 也经同一 req_id 关联，MOD 可挂思考动画而不碰推理链路。
 
+### 时间上下文（`gateway/time_context.py`）
+
+- 纯本地零 token 的日期/时段注入：`date_prompt()`（完整时间+时区）、`segment()`（轻量时段，给念头/浅层思考用）。
+- 铁律：网关不把时间烤进 system 前缀（会毁前缀缓存）；调用方自行注入 user 末尾。AI 可经 `core.time_context` 工具查询。
+- `CORE_TIME_CONTEXT=0` 全关返回空串；`CORE_TIME_ZONE` 可改时区标签（默认中国标准时间 UTC+8）。骨架零人格，无私有信息。
+
+### 防截断续写（`gateway/continue_gen.py`）
+
+- 上游 `finish_reason=length` 被 max_tokens 砍断时，非流式自动构造"接着说"请求并拼接：`ensure_budget`（抬高过低 max_tokens，探活 <=16 尊重）、`is_truncated`、`build_continue_payload`、`merge_responses`、`continue_nonstream`。
+- 流式只抬高天花板兜底（已推出的 delta 无法收回）；`gateway/continue_gen.py` 提供 `analyze_stream`/`sse_delta`/`split_at_finish` 等纯函数供需要时自行续写。
+- 工具调用截断（半截 JSON）不在此拼接，`has_tool_calls` 让调用方跳过。`CORE_CONTINUE=0` 关；`PROBE_MAX=16`/`FLOOR=1024`/`MAX_ROUNDS=3`。
+
 ### 新增 MOD 一览
 
 - **self-core**（`mods/self-core/`）：识别脑（判断"谁做了某事"，认不出即 unknown，裸代词不猜）+ 自我内核（从记忆蒸馏第一人称"我是谁"，签名缓存，只读记忆）。经 `memory.snapshot` 服务读记忆，不 import memory MOD。
 - **fs-vault**（`mods/fs-vault/`）：文件工具 + 沙箱创作抽屉。默认禁用，需显式配置白名单盘符/系统盘/vault 根；系统盘/网络路径/device path/`..` 穿越全拒，每次操作写审计日志；PIL 可选缺失静默降级。
 - **persona 扩展**：情绪三路（路A 打分写回 / 路B 语气曲解带护栏 / 路C 脑髓要害闸门 fail-safe）、弱信号识别、性格账本（6 轴随经历渐变，悟道候选只记录不改天性）、人格底色（裸脑归纳账本成画像，按模型在线小时判断间隔，可回滚）、在线时钟。
+  - **异步卸载**（`emotion_async.py`）：`persona.score_async`/`gate_async` 把路A打分、路C判定丢进单后台线程队列（不卡回复关键路径），同 key 在途去重、失败隔离只记日志，`persona.async_status` 看统计。`NANA_EMO_ASYNC=0` 关。
+  - **行为取证审计**（`action_audit.py`）：配置化证据源（文件 mtime / 工具日志行 / 事件 json），`audit_baseline` 存快照、`audit_report` 采当前并对比出增量。只看落盘硬证据，不信自述；默认无源（不碰私有路径），由挂载方注入。
 - **autonomous-mind 去幻觉**：注入前把"说成做了"的外部系统动作话术软化成意向，愿望/疑问/未来/情绪/撒娇一律放行，零 token。`NANA_DEHALLUC` 相关开关见该 MOD README。

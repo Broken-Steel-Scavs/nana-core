@@ -19,7 +19,7 @@
 - **必须用 `bootstrap.py` 装全套**：无参数运行默认装配全部 9 个 MOD，这是"同款效果"的唯一完整形态。
 - **不要自作主张裁剪**：不要用 `CORE_MODS` 只装几个 MOD 就汇报"装好了"；不要自己手写 MOD 替代官方 MOD；不要拿 `examples/demo.py` 的 mock 后端当成真装好了——那只是机制演示，假对话。
 - **要接真实后端**：全套 MOD + 主人自己的真实 llama-server 才是成品。没有真实模型时明确告诉主人"目前是演示模式"，别假装能跑出主页效果。
-- **验收标准**：`GET /capabilities` 显示 **9 个 MOD / 67 个工具**才算装配完整；少一个都要说明原因。
+- **验收标准**：`GET /capabilities` 显示 **9 个 MOD / 74 个工具**才算装配完整；少一个都要说明原因。
 - **诚实边界**：主页的 60 tok/s 等数据是在 2080S + RX590 + Qwen4-35B-A3B 上实测的。主人设备不同，结果不同——报数字时带上这个前提，别让主人以为任何设备都能复现。
 
 一句话：**宁可如实说"你的设备跑不到这个效果"，也不要拿骨架/演示冒充全套，让主人觉得主页夸大。**
@@ -45,7 +45,7 @@ python bootstrap.py
 - 起网关（默认 `http://127.0.0.1:8090`）
 - 按依赖顺序装配全部 9 个 MOD
 - 没配后端时**自动起两个 mock 后端**（8080/8082）做零配置演示
-- 把 67 个能力注册成 AI 可调用工具
+- 把 74 个能力注册成 AI 可调用工具
 
 看到 `网关：http://127.0.0.1:8090` 和横幅就成功了。
 
@@ -90,12 +90,13 @@ curl -X POST http://127.0.0.1:8090/invoke \
 > 12 维基线决定它平时的性格底色。重铸会**覆盖**旧 L0，不会堆叠。
 > 别自作主张替主人选人格——先问"设定还是随机"，这是主人定的规矩。
 
-## 67 个可调用工具（按 MOD）
+## 74 个可调用工具（按 MOD）
 
 | 工具名 | 作用 | 需要的参数 |
 |---|---|---|
 | `memory.recall` | 按查询召回记忆（L0/L1/L2） | `query` |
 | `memory.add` | 写入记忆（`core`=身份/关系，`episodic`=事件，`archive`=细节） | `content` |
+| `memory.ingest` | 长文本（~10k 字）切成原子块逐块写入，走正常去重；`dry_run` 先看分块 | `content`, `dry_run?` |
 | `memory.status` | 记忆库统计 | 无 |
 | `memory.forget_preview` | 预览将要归档/遗忘的记忆（只读，**先跑这个**） | 可选 `cap`/`min_age_days`/`archive_below` |
 | `memory.groom` | 执行一轮遗忘：冷的 L1 转 L2 归档，极冷的彻底删除；core 免疫 | 同上 |
@@ -124,6 +125,12 @@ curl -X POST http://127.0.0.1:8090/invoke \
 | `persona.refresh_baseline` | 空闲时把账本归纳成清晰人格底色（裸脑，零在线 token） | `force?` |
 | `persona.rollback_baseline` | 人格底色回滚上一版 | 无 |
 | `persona.clock_tick` | 累计模型在线时钟（看门狗 ~30s 调；底色间隔按在线小时算） | `model_on?` |
+| `persona.score_async` | 路A打分丢后台队列（不卡回复延迟），同句去重，下一轮生效 | `user_text` |
+| `persona.gate_async` | 路C工具判定丢后台队列（fail-safe：明确 tool=0 才 drop） | `user_text` |
+| `persona.async_status` | 后台队列统计（submitted/done/failed/deduped） | 无 |
+| `persona.audit_baseline` | 存一份硬证据快照作基线（工具日志/文件 mtime/状态，源挂载时配置） | 无 |
+| `persona.audit_report` | 采当前硬证据并与基线对比，回答"到底做没做"不信自述 | 无 |
+| `core.time_context` | 骨架时间上下文：完整日期+轻量时段（纯本地零token，注入 user 不进 system） | 无 |
 | `self_core.recognize` | 识别脑：判断"谁做了某事"actor+置信度（零 token，绝不默认扣用户） | `text` |
 | `self_core.confidence_hint` | 归因语气提示（主体不明让模型用"好像/记不清"） | `text` |
 | `self_core.gate_rule` | 事实校验闸门：断言"用户做了X"前核对记忆 actor | 无 |

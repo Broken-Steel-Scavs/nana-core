@@ -15,7 +15,7 @@
 > 请严格照仓库的 AGENTS.md / SKILL.md 做：用 python bootstrap.py 一次装配全部 9 个官方 MOD（人格/记忆/情绪/桌面/整合/持续工作/意识流），
 > 不要只跑裸骨架，不要自己手写 MOD 或改 CORE_MODS 裁剪，不要拿 examples/demo.py 的 mock 后端当成装好了。
 > 要跑出和项目主页同款的效果（有记忆、有人格、能持续工作），必须装全套 MOD 并接我自己的真实模型/后端。
-> 你负责 clone、体检（doctor.py）、装全套、启动、验证（GET /capabilities 看到 9 个 MOD 和 67 个工具才算成功），最后告诉我怎么跟它说话。
+> 你负责 clone、体检（doctor.py）、装全套、启动、验证（GET /capabilities 看到 9 个 MOD 和 74 个工具才算成功），最后告诉我怎么跟它说话。
 > ```
 >
 > **为什么反复强调"全套 MOD"**：`bootstrap.py` 不带参数时默认装全部 9 个 MOD，这就是"同款效果"的完整形态；骨架本身是**零人格**的网关，只跑骨架会得到一个"能对话但没有记忆、没有人格"的空壳。`CORE_MODS` 裁剪、mock 后端、自己手搓的 MOD 都跑不出同款效果，也不是本项目承诺的效果——请别把演示当成品。硬件和模型不同，具体表现会有差异，主页数据是在 2080S + RX590 + Qwen4-35B-A3B 上实测的。
@@ -167,7 +167,7 @@ curl -X POST http://127.0.0.1:8090/invoke -H "Content-Type: application/json" \
   -d '{"tool":"memory.add","arguments":{"content":"主人喜欢喝茶","category":"core"}}'
 ```
 
-骨架的 **AI 控制面**有三个端点：`/capabilities`（能力全景）、`/tools`（标准工具数组）、`/invoke`（统一调用）。每个 MOD 声明 `ai_tools()`，共 **67 个工具**注册到骨架。AI 助手读 `AGENTS.md` 后即可 autonomous 发现并调用全部能力，无需读源码。有真实后端时设 `CORE_BACKENDS` 即不再起 mock；`CORE_MODS` 可只装指定 MOD。
+骨架的 **AI 控制面**有三个端点：`/capabilities`（能力全景）、`/tools`（标准工具数组）、`/invoke`（统一调用）。每个 MOD 声明 `ai_tools()`，共 **74 个工具**注册到骨架。AI 助手读 `AGENTS.md` 后即可 autonomous 发现并调用全部能力，无需读源码。有真实后端时设 `CORE_BACKENDS` 即不再起 mock；`CORE_MODS` 可只装指定 MOD。
 
 ## 快速开始
 
@@ -183,6 +183,7 @@ python examples/demo.py
 想看新用户怎么从空白拿到人格：`python examples/demo_persona_forge.py`（检测空白→问卷→试铸→落地→重铸覆盖→重启持久化，全程临时目录）。
 想看人格演化与情绪三路：`python examples/demo_persona_evolution.py`（打分写回/语气曲解/工具闸门/性格账本/人格底色/去幻觉，假脑零 token）。
 想看自我核心与文件工具：`python examples/demo_self_fs.py`（识别脑归因/记忆蒸馏自我段/路径红线/审计/沙箱抽屉，临时目录隔离）。
+想看本轮补的 5 项遗漏：`python examples/demo_missing_features.py`（时间上下文/长文本分块内化/防截断续写/情绪异步/行为取证，全本地零 token）。
 
 想看记忆 MOD 的 L0/L1 分层注入与召回中转：`python examples/demo_memory.py`（预置几条记忆，打印注入到 system 的 L0、追加到 user 的 L1，以及经骨架 `bus_recall()` 的命中）。
 

@@ -35,6 +35,7 @@ Config (env):
 import os
 
 from store import MemoryStore, CAT_CORE, CAT_EPISODIC, CAT_ARCHIVE
+from ingest import chunk as chunk_text, ingest as ingest_text
 
 
 def _last_user_text(messages):
@@ -154,6 +155,23 @@ class MemoryMod:
     def add(self, content, source="chat", category=CAT_EPISODIC, **kw):
         return self.store.add(content, source=source, category=category, **kw)
 
+    def ingest(self, content, source="ingest", category=None, max_chars=None, dry_run=False):
+        """Split a long experience into atomic chunks and write each via add().
+
+        Dedup / cap / policy stay with add(). dry_run=True only returns the chunks.
+        Works with both sqlite and event engines (both expose add()).
+        """
+        def add_fn(text, **kw):
+            cat = kw.pop("category", None) or category or CAT_EPISODIC
+            return self.add(text, category=cat, **kw)
+
+        if dry_run:
+            chunks = chunk_text(content, max_chars=max_chars)
+            return {"chunks": chunks, "added": 0, "skipped": 0,
+                    "results": [], "dry_run": True}
+        return ingest_text(content, add_fn, source=source, category=category,
+                           max_chars=max_chars, log=self.log)
+
     def pin(self, rid):      return self.store.pin(rid)
     def archive(self, rid):  return self.store.archive(rid)
     def activate(self, rid): return self.store.activate(rid)
@@ -228,6 +246,20 @@ class MemoryMod:
                               "description": "memory layer (default episodic)"}},
                  "required": ["content"]},
              "handler": self.add},
+            {"name": "memory.ingest",
+             "description": "Store a long experience (up to ~10k chars) by splitting it into "
+                            "atomic chunks that fit the per-item cap, then writing each chunk "
+                            "through normal add() so dedup applies. Use this instead of memory.add "
+                            "when content is long. Set dry_run=true to preview the chunks only.",
+             "parameters": {"type": "object", "properties": {
+                 "content": {"type": "string", "description": "long text to ingest"},
+                 "source": {"type": "string", "description": "origin tag (default ingest)"},
+                 "category": {"type": "string", "enum": ["core", "episodic", "archive"],
+                              "description": "memory layer (default episodic)"},
+                 "max_chars": {"type": "integer", "description": "max chars per chunk (default 380, capped 400)"},
+                 "dry_run": {"type": "boolean", "description": "preview chunks without writing (default false)"}},
+                 "required": ["content"]},
+             "handler": self.ingest},
             {"name": "memory.status",
              "description": "Inspect memory store stats (counts, budgets, call counters).",
              "parameters": {"type": "object", "properties": {}},
@@ -339,6 +371,15 @@ if __name__ == "__main__":
         assert r2["ok"] and r2["replaced"] == 1
         found = mem2.find_by_source("persona-forge", category="core")
         assert found["count"] == 1 and "brave" in found["items"][0]["content"]
+        # long-text ingestion: dry-run preview + real chunked write
+        preview = mem2.ingest("经历了很多事。" * 200, dry_run=True)
+        assert preview["dry_run"] and len(preview["chunks"]) >= 2
+        before = mem2.status()
+        written = mem2.ingest("今天发生了一长串事情。" * 60, source="ingest-test")
+        assert written["added"] >= 1 and written["skipped"] >= 0
+        after = mem2.status()
+        assert after.get("total", 0) >= before.get("total", 0), (before, after)
         print("hooks:", [n for n, _ in hooks], "| providers:", len(providers))
         print("services:", [n for n, _ in svc], "| l0 re-forge:", found["count"])
+        print("ingest:", len(preview["chunks"]), "chunks dry-run /", written["added"], "written")
         print("MEMORY MOD SELF-CHECK OK")

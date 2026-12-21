@@ -38,7 +38,7 @@ python bootstrap.py          # 一条命令：网关 + 全部 9 个官方 MOD
 - 有真实 llama-server 时，先设 `CORE_BACKENDS='[{"name":"b0","url":"http://127.0.0.1:8080/v1"}]'` 再跑，就不会起 mock。
 - **mock 后端 / `examples/demo.py` 只是机制演示（假对话），绝不能当成"装好了"汇报**。没有真实模型时明确告诉用户"目前是演示模式"。
 - 端口冲突：改 `CORE_PORT`。
-- **验收**：`GET /capabilities` 显示 9 MOD / 67 工具才算全套装配完整。
+- **验收**：`GET /capabilities` 显示 9 MOD / 74 工具才算全套装配完整。
 
 ## 同款效果的诚实边界（防夸大）
 
@@ -68,13 +68,15 @@ curl -s -X POST http://127.0.0.1:8090/invoke \
 ### 常用工具速查
 
 - **首次启动先铸人格**：`persona.forge.check`（空则问主人"设定还是随机"）→ 随机用 `persona.forge.random`；设定用 `persona.forge.questions`（4 性别含阿帕奇彩蛋 + 12 情欲题）→ `persona.forge.preview`（给主人确认）→ `persona.forge.apply`（写 L0 + 12 维基线，重启不丢）。**别替主人选，先问**。
-- 记忆：`memory.add`（写）、`memory.recall`（召回）、`memory.status`、`memory.find_by_source`（查 L0 身份）、`memory.replace_l0`（覆盖式重铸 L0，不堆叠）、`memory.snapshot`（读全部，派生视图用）
+- 记忆：`memory.add`（写）、`memory.ingest`（长文本~10k字切块写入，`dry_run` 先看分块）、`memory.recall`（召回）、`memory.status`、`memory.find_by_source`（查 L0 身份）、`memory.replace_l0`（覆盖式重铸 L0，不堆叠）、`memory.snapshot`（读全部，派生视图用）
 - 遗忘：`memory.forget_preview`（**先预览**）→ `memory.groom`（执行归档/遗忘）→ `memory.forget`（按 id 删单条）→ `memory.decay`（固化衰减）。core 记忆免疫，绝不被遗忘。
 - 事件引擎（可选：`MEMORY_ENGINE=event`，默认 sqlite 行为不变）：`memory.boolean_query`（AND/OR/NOT/括号布尔检索）、`memory.graph`（PageRank 引用排名）。sqlite 模式下这俩返回提示，不报错。
 - 识别脑/自我内核：`self_core.recognize`（判断"谁做了某事"，认不出=unknown 不猜）、`self_core.self_segment`（从记忆蒸馏"我是谁"）、`self_core.status`
 - 文件工具/创作抽屉（默认禁用，需配白名单盘/vault 根）：`fs_vault.read/write/list/mkdir/delete/rename`、`fs_vault.vault_write/vault_draw/vault_list`。系统盘/网络/穿越全拒，带审计。
 - 情绪三路：`persona.score_and_commit`（路A 打分写回）、`persona.twist_for_logic`（路B 语气曲解）、`persona.tool_gate_decision`（路C 工具闸门 fail-safe）、`persona.free_chat`（双脑分流，派活别用）、`persona.mood_limit`（限字/罢工）
 - 性格演化：`persona.observe_work`（经历改写人格）、`persona.disposition_status`（6 轴账本）、`persona.refresh_baseline`（归纳底色）、`persona.rollback_baseline`（回滚）、`persona.clock_tick`（在线时钟）
+- 异步/取证：`persona.score_async`/`persona.gate_async`（打分/判定丢后台不卡回复，同句去重）、`persona.async_status`、`persona.audit_baseline`（存硬证据基线）→ `persona.audit_report`（对比出增量，不信自述）
+- 骨架：`core.time_context`（当前日期/时段，纯本地零token；注入 user 不进 system 保前缀缓存）。续写防 max_tokens 截断已内置（非流式自动续拼，`CORE_CONTINUE=0` 关）
 - 去幻觉：`autonomous_mind.soften`（把"说成做了"软化成意向，注入前自动应用）
 - 世界/工具/摘要：`world.seed`、`world.refresh`、`cloud.summarize`、`tools.audit`
 - 持续工作：`persistent_work.start`（一句话目标→自动拆模块深耕；`resume=true` 接着上次进度干）、`persistent_work.status`、`persistent_work.stop`、`persistent_work.chat`（对话式起停/进度/运行中注入，双卡先问审计 Y/N 再问续跑 Y/N）、`persistent_work.resume_info`（只读检测可续跑历史方案）、`persistent_work.inspect`（截图目检四行判决）

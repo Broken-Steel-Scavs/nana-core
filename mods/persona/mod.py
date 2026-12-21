@@ -39,6 +39,8 @@ from disposition import Disposition
 from baseliner import Baseliner
 from online_clock import OnlineClock
 from weak_signal import WeakSignal
+from emotion_async import AsyncOffload
+from action_audit import ActionAudit
 
 # Generic sentiment scoring prompt (persona-agnostic).
 SCORE_SYS = (
@@ -61,7 +63,7 @@ SCORE_TO_DRIVES = {
 
 class PersonaMod:
     def __init__(self, register_hook=None, drives_path=None, log=None,
-                 find_l0=None, replace_l0=None, state_dir=None):
+                 find_l0=None, replace_l0=None, state_dir=None, audit_sources=None):
         self.log = log or (lambda m: None)
         self.state_dir = state_dir or os.path.join(os.path.dirname(__file__), ".state")
         self.drives = Drives(path=drives_path, log=self.log).load()
@@ -82,6 +84,14 @@ class PersonaMod:
         self.baseliner = Baseliner(
             brain_call=self._brain_call,
             path=os.path.join(self.state_dir, "persona_baseline.json"),
+            log=self.log)
+        # Async offload: route-A scoring / route-C gate can run off the reply path.
+        # Callers submit via persona_async_submit; default on (NANA_EMO_ASYNC=0 off).
+        self.offload = AsyncOffload(log=self.log)
+        # Hard-evidence audit: config-driven sources, default empty (no private paths).
+        self.audit = ActionAudit(
+            sources=audit_sources,
+            baseline_path=os.path.join(self.state_dir, "audit_baseline.json"),
             log=self.log)
         self._tick_thread = None
         self._tick_stop = threading.Event()
@@ -189,6 +199,34 @@ class PersonaMod:
         """Route: pure chit-chat answered by the cheap/free brain (empty = fallback)."""
         return self.routes.free_chat(history, user_text)
 
+    # ---- async offload (route A / route C off the reply path) ----
+    def score_async(self, user_text):
+        """Queue route-A scoring in the background; returns immediately."""
+        return {"queued": self.offload.submit(self.score_and_commit, user_text,
+                                              key=("score", user_text))}
+
+    def gate_async(self, user_text):
+        """Queue route-C tool-gate judgment in the background; returns immediately."""
+        return {"queued": self.offload.submit(self.tool_gate_decision, user_text,
+                                              key=("gate", user_text))}
+
+    def async_status(self):
+        return self.offload.status()
+
+    # ---- hard-evidence action audit ----
+    def audit_baseline(self):
+        """Save a hard-evidence snapshot as the current baseline."""
+        snap = self.audit.baseline()
+        return {"ok": True, "collected_at": snap["collected_at"],
+                "sources": [k for k in snap if k not in ("collected_at", "collected_str")]}
+
+    def audit_report(self):
+        """Collect evidence now and diff against the saved baseline."""
+        return self.audit.report()
+
+    def audit_status(self):
+        return self.audit.status()
+
     def mood_limit(self):
         return self.routes.mood_limit()
 
@@ -253,6 +291,8 @@ class PersonaMod:
             "baseliner": self.baseliner.status(),
             "weak_signal": self.weak.status(),
             "online_clock": self.clock.status(),
+            "async_offload": self.offload.status(),
+            "action_audit": self.audit.status(),
             "last_score": self.last_score,
             "tick_count": self.tick_count,
         }
@@ -391,6 +431,35 @@ class PersonaMod:
              "parameters": {"type": "object", "properties": {
                  "model_on": {"type": "boolean"}}, "required": []},
              "handler": lambda model_on=True: self.clock.tick(model_on)},
+            {"name": "persona.score_async",
+             "description": "Queue route-A emotion scoring in the background (off the reply "
+                            "critical path). Returns immediately; takes effect next turn. "
+                            "Same user_text is deduped while in flight.",
+             "parameters": {"type": "object", "properties": {
+                 "user_text": {"type": "string", "description": "the user's original message"}},
+                 "required": ["user_text"]},
+             "handler": self.score_async},
+            {"name": "persona.gate_async",
+             "description": "Queue route-C tool-gate judgment in the background. Returns "
+                            "immediately; the gate is fail-safe (keep unless explicit tool=0).",
+             "parameters": {"type": "object", "properties": {
+                 "user_text": {"type": "string", "description": "the user's original message"}},
+                 "required": ["user_text"]},
+             "handler": self.gate_async},
+            {"name": "persona.async_status",
+             "description": "Inspect the background offload queue (submitted/done/failed/deduped).",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self.async_status},
+            {"name": "persona.audit_baseline",
+             "description": "Save a hard-evidence snapshot as baseline (tool logs / file mtimes / "
+                            "state files). Sources are configured at mount time; none by default.",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self.audit_baseline},
+            {"name": "persona.audit_report",
+             "description": "Collect hard evidence now and diff against the saved baseline. "
+                            "Answers 'did it really do X' without trusting self-reports.",
+             "parameters": {"type": "object", "properties": {}},
+             "handler": self.audit_report},
         ]
 
 
@@ -421,7 +490,26 @@ if __name__ == "__main__":
         applied = p.forge.apply("female", answers, name="小满")
         assert applied["ok"] and p.drives.baseline()["joy"] == 80
         assert p.drives.values()["joy"] == 80, "apply snaps values onto forged base"
+        # async offload: submit scoring, drain, check stats
+        r = p.score_async("async test message")
+        assert r["queued"] is True, r
+        p.offload.drain()
+        ast = p.async_status()
+        assert ast["done"] >= 1 and ast["submitted"] >= 1, ast
+        # action audit: configure a temp source, baseline then change, report delta
+        proj = os.path.join(td, "proj")
+        os.makedirs(proj, exist_ok=True)
+        with open(os.path.join(proj, "a.py"), "w") as f:
+            f.write("x=1")
+        p2 = PersonaMod(audit_sources=[{"name": "files", "kind": "files", "path": proj}],
+                        state_dir=os.path.join(td, "p2"))
+        p2.audit_baseline()
+        with open(os.path.join(proj, "b.py"), "w") as f:
+            f.write("y=2")
+        rep = p2.audit_report()
+        assert rep["has_baseline"] and rep["sources"]["files"]["delta"]["count"] == 1, rep
         print("hooks:", [n for n, _ in hooks], "| tools:", len(tools))
         print("joy:", p.drives.values()["joy"], "| score:", p.last_score,
               "| forged base:", p.drives.baseline()["joy"])
+        print("async:", ast["done"], "done | audit delta:", rep["sources"]["files"]["delta"])
         print("PERSONA MOD SELF-CHECK OK")
