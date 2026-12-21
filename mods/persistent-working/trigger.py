@@ -166,6 +166,21 @@ def audit_prompt(goal):
             "回『Y』开审计，回『N』不开。我先等你这句话，还没开工～" % goal[:80])
 
 
+def resume_prompt(info):
+    """审计确认后、启动前的第二问：检测到历史方案，问是否续跑。
+
+    info 是 mod.resume_info() 的返回（{available,modules,rounds,note,module_names}）。
+    回 Y 续跑（跳过拆解），回 N 全新跑。沿用 audit_answer 的 Y/N 判定。
+    """
+    note = (info or {}).get("note", "有历史方案")
+    names = (info or {}).get("module_names") or []
+    hint = "、".join(str(n) for n in names[:3]) + ("…" if len(names) > 3 else "")
+    return ("再问一句～检测到这个项目有现成的持续方案（%s）%s\n"
+            "  · 回『Y』续跑：直接接着上次的进度干，跳过拆解和验证，省十来分钟、方案不漂移。\n"
+            "  · 回『N』全新：重新拆解规划，从零开始。\n"
+            "我等你这句话，还没开工～" % (note, "，模块：" + hint if hint else ""))
+
+
 def _candidate_lines(text):
     """拆成「可能的指令行」：剥标签后逐行取非空行（标签替换成换行）。"""
     s = text or ""

@@ -27,6 +27,58 @@ DEFAULT_MAX_ROUNDS = 320
 DEFAULT_BUDGET_SEC = 28800
 
 
+def _same_path(a, b):
+    """跨平台路径等价判断：有一个为空则跳过校验（视为匹配）。"""
+    if not a or not b:
+        return True
+    na = os.path.normcase(os.path.normpath(str(a)))
+    nb = os.path.normcase(os.path.normpath(str(b)))
+    return na == nb
+
+
+def load_resume_state(state_path, modules_path, project_path=""):
+    """续跑专用：读已有 modules.json + state.json，校验项目路径匹配后返回恢复数据。
+
+    返回 dict（modules / rounds / history / module_history / current_module_id）或 None。
+    安全条件（任一不满足就返回 None，退回全新规划）：
+      - modules.json 存在且有非空模块清单
+      - modules.json 的 project_path 与本次 project_path 一致（都非空时）
+      - state.json 有 rounds>0（真跑过，不是空壳）
+    纯只读，不写任何文件。跨平台（Windows / POSIX 通用）。
+    """
+    def _read(p):
+        try:
+            with open(p, "r", encoding="utf-8-sig") as f:
+                return json.load(f)
+        except Exception:  # noqa: BLE001
+            return None
+
+    mods = _read(modules_path)
+    st = _read(state_path)
+    if not mods or not mods.get("modules"):
+        return None
+    if not _same_path(mods.get("project_path"), project_path):
+        return None
+    modules = list(mods["modules"] or [])
+    if not modules:
+        return None
+    rounds = int((st or {}).get("rounds", 0) or 0)
+    if rounds <= 0:
+        return None
+    history = list((st or {}).get("progress") or [])
+    cur_id = str(mods.get("current_module") or (st or {}).get("current_module")
+                 or modules[0].get("id") or "")
+    # 重建 module_history：从 history 按模块分组（history item 优先用显式 module 字段，
+    # 否则归到当前模块）。工作脑真正锚点是 OPTIMIZE-LOG.md，这里只做 prompt 上下文。
+    mh = {str(m.get("id")): [] for m in modules}
+    for h in history:
+        mid = str(h.get("module") or h.get("module_id") or cur_id)
+        if mid in mh:
+            mh[mid].append(h)
+    return {"modules": modules, "rounds": rounds, "history": history,
+            "module_history": mh, "current_module_id": cur_id}
+
+
 def parse_round(reply, round_no):
     """解析工作轮回复。只认轮级信号；模型写 DONE 也降级成 READY。"""
     text = (reply or "").strip()
@@ -147,21 +199,38 @@ class PersistentEngine:
         return "go"
 
     def run(self, goal, project_path, modules, max_rounds=DEFAULT_MAX_ROUNDS,
-            budget_sec=DEFAULT_BUDGET_SEC):
-        """逐模块深耕主循环。modules 为 planner.plan() 定稿清单。
-        返回最终 state。★ READY 只切下一模块，绝不全局结束。"""
+            budget_sec=DEFAULT_BUDGET_SEC, resume_data=None):
+        """逐模块深耕主循环。modules 为 planner.plan() 定稿清单（续跑时为恢复清单）。
+        返回最终 state。★ READY 只切下一模块，绝不全局结束。
+
+        resume_data: load_resume_state() 的返回（或等价 dict）。传入时跳过清零、
+        从已有 rounds/progress/模块继续，省去重新规划（省 token、防方案漂移）。
+        """
         self._stop = False
         t0 = time.time()
-        rounds, consec_fail, module_idx = 0, 0, 0
-        history, module_history = [], {}
+        rd = resume_data or {}
+        rounds = int(rd.get("rounds", 0) or 0)
+        history = list(rd.get("history") or [])
+        module_history = dict(rd.get("module_history") or {})
+        consec_fail = 0
+        # 续跑：从上次 current_module 接着干；找不到就退回第一个模块
+        module_idx = 0
+        cur_id = str(rd.get("current_module_id") or "")
+        if cur_id:
+            for i, m in enumerate(modules):
+                if str(m.get("id")) == cur_id:
+                    module_idx = i
+                    break
         status = S_RUNNING
         self._save(status=S_RUNNING, goal=goal, project_path=project_path,
-                   started_at=t0, rounds=0, max_rounds=max_rounds,
+                   started_at=t0, rounds=rounds, max_rounds=max_rounds,
                    budget_sec=budget_sec, modules_count=len(modules),
-                   current_module=modules[0]["id"] if modules else "",
-                   progress=[], error="", watchdog_enabled=bool(self.watchdog))
-        self.log("持续工作启动：%s | %s | 上限 %d 轮/%d 秒" % (
-            goal, project_path or "(未指定)", max_rounds, budget_sec))
+                   current_module=modules[module_idx]["id"] if modules else "",
+                   progress=history, error="", watchdog_enabled=bool(self.watchdog),
+                   resumed=bool(rd))
+        self.log("持续工作启动：%s | %s | 上限 %d 轮/%d 秒%s" % (
+            goal, project_path or "(未指定)", max_rounds, budget_sec,
+            " | 续跑(已有%d轮)" % rounds if rd else ""))
         if self.watchdog:
             try:
                 self.watchdog.start()
@@ -281,4 +350,25 @@ if __name__ == "__main__":
         # DONE 降级为 READY
         p = parse_round("STATUS: DONE\nPROGRESS: 自判完成", 9)
         assert p["status"] == TAG_READY, "模型写 DONE 必须降级为 READY"
-        print("ENGINE SELF-CHECK OK |", final["status"], final["rounds"], "rounds")
+
+        # ---- 续跑：读回 state.json，从已有轮次/模块继续 ----
+        sp = os.path.join(td, "s.json")
+        mp = os.path.join(td, "modules.json")
+        with open(mp, "w", encoding="utf-8") as f:
+            json.dump({"version": 2, "project_path": "/proj",
+                       "modules": mods, "current_module": "m2"}, f)
+        rd = load_resume_state(sp, mp, "/proj")
+        assert rd is not None and rd["rounds"] == 5, rd
+        assert rd["current_module_id"] == "m2", rd
+        assert load_resume_state(sp, mp, "/other") is None, "路径不匹配不该续跑"
+        # 用恢复数据跑：轮次从 5 起，不从 0 起
+        n["i"] = 0
+        eng2 = PersistentEngine(state_path=os.path.join(td, "s2.json"), ask_fn=ask,
+                                between=0, respect_busy=False)
+        f2 = eng2.run("优化游戏", "/proj", rd["modules"], max_rounds=7,
+                      resume_data=rd)
+        assert f2["rounds"] == 7 and f2["resumed"] is True, f2
+        assert len(f2["progress"]) == 7, "续跑应保留历史5轮+新增2轮"
+        assert f2["progress"][-1]["round"] == 7, "续跑最后一轮应是第7轮"
+        print("ENGINE SELF-CHECK OK |", final["status"], final["rounds"],
+              "rounds | resume OK")

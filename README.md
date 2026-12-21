@@ -15,7 +15,7 @@
 > 请严格照仓库的 AGENTS.md / SKILL.md 做：用 python bootstrap.py 一次装配全部 9 个官方 MOD（人格/记忆/情绪/桌面/整合/持续工作/意识流），
 > 不要只跑裸骨架，不要自己手写 MOD 或改 CORE_MODS 裁剪，不要拿 examples/demo.py 的 mock 后端当成装好了。
 > 要跑出和项目主页同款的效果（有记忆、有人格、能持续工作），必须装全套 MOD 并接我自己的真实模型/后端。
-> 你负责 clone、体检（doctor.py）、装全套、启动、验证（GET /capabilities 看到 9 个 MOD 和 66 个工具才算成功），最后告诉我怎么跟它说话。
+> 你负责 clone、体检（doctor.py）、装全套、启动、验证（GET /capabilities 看到 9 个 MOD 和 67 个工具才算成功），最后告诉我怎么跟它说话。
 > ```
 >
 > **为什么反复强调"全套 MOD"**：`bootstrap.py` 不带参数时默认装全部 9 个 MOD，这就是"同款效果"的完整形态；骨架本身是**零人格**的网关，只跑骨架会得到一个"能对话但没有记忆、没有人格"的空壳。`CORE_MODS` 裁剪、mock 后端、自己手搓的 MOD 都跑不出同款效果，也不是本项目承诺的效果——请别把演示当成品。硬件和模型不同，具体表现会有差异，主页数据是在 2080S + RX590 + Qwen4-35B-A3B 上实测的。
@@ -132,7 +132,7 @@ nana-core/
 - **记忆 MOD**（`mods/memory/`）：L0 常驻（进 system 静态前缀）+ L1 话题召回（进 user 动态尾）+ L2 归档；SQLite + bigram 倒排 + BM25，零真实数据。作为 `recall` 服务 provider，人格 MOD 经骨架 `bus_recall()` 中转读取，互不 import。`snapshot` 服务供自我内核读全量。详见 `mods/memory/README.md`。
 - **桌面组件 MOD**（`mods/desktop-panel/`）：只绑 127.0.0.1 + token 鉴权的本地控制端点，动作派发回调（GUI 应用自行投递到 UI 线程），分离式进程启动器（绕开会话 job object 被杀）。纯框架，不含任何 UI 皮肤/真实按钮。详见 `mods/desktop-panel/README.md`。
 - **整合 MOD**（`mods/world-tools-cloud/`）：四个独立工具整合——世界种子供料（离线好奇库 + 可选联网过滤）、工具分级闸门（按描述标记识别重型工具、按需裁剪、fail-safe）+ 行为审计、本地优先摘要路由（云端可选回退、绝不崩压缩）、协议无关 TCP 中继（HTTP/SSE/WS 透传）。详见 `mods/world-tools-cloud/README.md`。
-- **持续工作 MOD**（`mods/persistent-working/`）：一句话目标 → 连拆 2 轮 + 第 3 轮校验出模块清单 → 逐模块循环深耕（每轮做一处、报 READY/MORE，READY 只切模块、绝不全局结束）；停止权只在 `stop()`/预算/轮次上限。**单卡**工作脑串行、不挂监工；**双卡**工作脑 + 独立监工脑两会话分卡、目检结论回灌。全部推理经网关，不直连后端。详见 `mods/persistent-working/README.md`。
+- **持续工作 MOD**（`mods/persistent-working/`）：一句话目标 → 连拆 2 轮 + 第 3 轮校验出模块清单 → 逐模块循环深耕（每轮做一处、报 READY/MORE，READY 只切模块、绝不全局结束）；停止权只在 `stop()`/预算/轮次上限。**单卡**工作脑串行、不挂监工；**双卡**工作脑 + 独立监工脑两会话分卡、目检结论回灌。**续跑**：检测到匹配的历史方案时问一句 Y/N，回 Y 跳过规划、接着上次进度和模块干（省十几分钟、方案不漂移）；只读检测，路径不匹配即退回全新规划。全部推理经网关，不直连后端。详见 `mods/persistent-working/README.md`。
 - **自主意识流 MOD**（`mods/autonomous-mind/`）：后台浅层思考 THINK→SPEAK，空闲才跑、忙则让位；念头缓冲（TTL+容量）、OU 内源漂移、经网关注入。与持续工作是两个独立 MOD（前者自言自语，后者拆模块干活）。推理经网关一个地址，单/双卡由骨架调度。详见 `mods/autonomous-mind/README.md`。
 - **纯 CPU MOD**（`mods/cpu-only/`）：**没有显卡也能跑**。服务型 MOD，不挂钩子、不推理——只探测 CPU/内存/指令集，生成纯 CPU 启动方案（含 `-ngl 0` 命令与 `CORE_BACKENDS`），对 35B/MoE 给出降级建议，速度估算明确标注非实测。7 个 AI 工具。详见 `mods/cpu-only/README.md`。
 
@@ -167,7 +167,7 @@ curl -X POST http://127.0.0.1:8090/invoke -H "Content-Type: application/json" \
   -d '{"tool":"memory.add","arguments":{"content":"主人喜欢喝茶","category":"core"}}'
 ```
 
-骨架的 **AI 控制面**有三个端点：`/capabilities`（能力全景）、`/tools`（标准工具数组）、`/invoke`（统一调用）。每个 MOD 声明 `ai_tools()`，共 **66 个工具**注册到骨架。AI 助手读 `AGENTS.md` 后即可 autonomous 发现并调用全部能力，无需读源码。有真实后端时设 `CORE_BACKENDS` 即不再起 mock；`CORE_MODS` 可只装指定 MOD。
+骨架的 **AI 控制面**有三个端点：`/capabilities`（能力全景）、`/tools`（标准工具数组）、`/invoke`（统一调用）。每个 MOD 声明 `ai_tools()`，共 **67 个工具**注册到骨架。AI 助手读 `AGENTS.md` 后即可 autonomous 发现并调用全部能力，无需读源码。有真实后端时设 `CORE_BACKENDS` 即不再起 mock；`CORE_MODS` 可只装指定 MOD。
 
 ## 快速开始
 
@@ -188,7 +188,7 @@ python examples/demo.py
 
 桌面组件 MOD：`python examples/demo_desktop_panel.py`（本地控制端点 + token 鉴权，无需 GUI）。整合 MOD：`python examples/demo_world_tools_cloud.py`（世界种子/工具闸门/摘要路由/TCP 中继，无需网络）。
 
-持续工作 MOD：`python examples/demo_persistent_working.py`（自动起单卡/双卡两种网关，演示规划拆模块 + 逐模块深耕 + 双卡监工回灌，跑完自动清理）；`python examples/demo_persistent_chat.py`（对话内触发 + 双卡审计 Y/N 确认 + 运行中注入 + 截图守卫，不联网不烧 token）。
+持续工作 MOD：`python examples/demo_persistent_working.py`（自动起单卡/双卡两种网关，演示规划拆模块 + 逐模块深耕 + 双卡监工回灌，跑完自动清理）；`python examples/demo_persistent_chat.py`（对话内触发 + 双卡审计 Y/N + 续跑 Y/N 两问 + 运行中注入 + 截图守卫，不联网不烧 token）。
 
 意识流 MOD：`python examples/demo_autonomous_mind.py`（单卡/双卡下后台浅层思考，念头产出 + 忙则让位 + 经网关注入，跑完自动清理）。
 

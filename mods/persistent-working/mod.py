@@ -31,7 +31,7 @@ import time
 
 from gateway_brain import GatewayBrain, gateway_status
 from planner import Planner
-from engine import PersistentEngine, S_RUNNING, S_STOPPED
+from engine import PersistentEngine, load_resume_state, S_RUNNING, S_STOPPED
 from watchdog import Watchdog
 import trigger
 import ctl as _ctl
@@ -69,13 +69,18 @@ class PersistentThinkingMod:
         # 对话内触发 + 审计确认（G 盘 v2 实战提炼）：一次性注入文件由 engine 下轮消费
         self.inject_path = os.path.join(self.state_dir, "inject.json")
         self.engine.inject_path = self.inject_path
+        self._modules_path = os.path.join(self.state_dir, "modules.json")
+        self._state_path = os.path.join(self.state_dir, "state.json")
         self._controller = _ctl.Controller(
-            start_fn=lambda goal, **kw: self._ai_start(goal, kw.get("project_path", "")),
-            start_audited_fn=lambda goal, **kw: self._ai_start_audited(goal, kw.get("project_path", "")),
+            start_fn=lambda goal, **kw: self._ai_start(
+                goal, kw.get("project_path", ""), resume=kw.get("resume", False)),
+            start_audited_fn=lambda goal, **kw: self._ai_start_audited(
+                goal, kw.get("project_path", ""), resume=kw.get("resume", False)),
             stop_fn=lambda reason="chat": self.stop(),
             status_fn=self._engine_state,
             is_dual_fn=self._decide_watchdog,
             inject_fn=self._inject,
+            resume_info_fn=self.resume_info,
             log=self.log, max_rounds=self.max_rounds, budget_sec=self.budget_sec)
 
     def _plan_ask(self, prompt):
@@ -92,22 +97,41 @@ class PersistentThinkingMod:
         st = gateway_status(gateway=self.gateway)
         return st["mode"] in ("dual", "multi")
 
-    def start_work(self, goal, project_path="", background=True, force_watchdog=None):
+    def start_work(self, goal, project_path="", background=True, force_watchdog=None,
+                   resume=False, max_rounds=None):
         """一句话目标 → 自动拆模块 → 逐模块深耕。返回线程（后台）或结果 dict。
 
         force_watchdog=True 即审计版（双卡监工）；None=按网关 mode 自动决定。
+        resume=True 跳过规划、加载已有 modules.json + state 进度续跑；项目路径不匹配
+        或模块清单缺失时安全退回全新规划。
+        max_rounds: 本次轮次上限（None=用实例默认）。续跑已跑满旧上限时，传更大值才继续。
         """
+        run_max = int(max_rounds) if max_rounds else self.max_rounds
         self._goal = goal
         self._goal_path = project_path
 
+        # 续跑：启动前读一次历史（纯只读），无匹配则退回全新规划
+        rd = None
+        if resume:
+            rd = load_resume_state(self._state_path, self._modules_path, project_path)
+            if rd is None:
+                self.log("[持续工作] 续跑请求但无匹配历史方案，安全退回全新规划")
+                resume = False
+
         def worker():
-            # 1) 规划：连拆 2 轮 + 第 3 轮校验
-            modules = self.planner.plan(goal, project_path, fallback_name=goal[:40])
-            self._modules = modules
-            with open(os.path.join(self.state_dir, "modules.json"), "w", encoding="utf-8") as f:
-                json.dump({"version": 2, "project_path": project_path,
-                           "modules": modules, "current_module": modules[0]["id"]},
-                          f, ensure_ascii=False, indent=1)
+            # 1) 规划 / 续跑
+            if resume and rd:
+                modules = rd["modules"]
+                self._modules = modules
+                self.log("[持续工作] 续跑：加载已有 %d 个模块 / %d 轮进度（跳过规划）" % (
+                    len(modules), rd["rounds"]))
+            else:
+                modules = self.planner.plan(goal, project_path, fallback_name=goal[:40])
+                self._modules = modules
+                with open(self._modules_path, "w", encoding="utf-8") as f:
+                    json.dump({"version": 2, "project_path": project_path,
+                               "modules": modules, "current_module": modules[0]["id"]},
+                              f, ensure_ascii=False, indent=1)
             # 2) 单卡/双卡：决定是否挂监工
             wd = None
             wd_on = force_watchdog if force_watchdog is not None else self._decide_watchdog()
@@ -119,9 +143,10 @@ class PersistentThinkingMod:
             else:
                 self.log("[持续工作] 单卡模式：不挂监工（避免抢带宽）")
             self.engine.watchdog = wd
-            # 3) 逐模块深耕
+            # 3) 逐模块深耕（续跑时带恢复数据，跳过轮次清零）
             self.engine.run(goal, project_path, modules,
-                            max_rounds=self.max_rounds, budget_sec=self.budget_sec)
+                            max_rounds=run_max, budget_sec=self.budget_sec,
+                            resume_data=rd if resume else None)
 
         if not background:
             worker()
@@ -129,6 +154,27 @@ class PersistentThinkingMod:
         self._worker = threading.Thread(target=worker, daemon=True, name="persistent-work")
         self._worker.start()
         return self._worker
+
+    def resume_info(self, project_path=None):
+        """只读检测是否有可续跑历史方案，返回给控制层问「是否续跑」。
+
+        返回 None 或 {available,modules,rounds,current_module,goal,note,module_names}。
+        判据与 engine.load_resume_state 一致；不写任何文件。
+        """
+        path = project_path if project_path is not None else getattr(self, "_goal_path", "")
+        rd = load_resume_state(self._state_path, self._modules_path, path)
+        if not rd:
+            return None
+        names = [str(m.get("name") or m.get("id") or "?") for m in rd["modules"]]
+        return {
+            "available": True,
+            "modules": len(rd["modules"]),
+            "rounds": rd["rounds"],
+            "current_module": rd["current_module_id"],
+            "goal": self._goal,
+            "note": "%d 模块 / 已跑 %d 轮" % (len(rd["modules"]), rd["rounds"]),
+            "module_names": names[:4],
+        }
 
     def stop(self):
         self.engine.stop()
@@ -170,20 +216,24 @@ class PersistentThinkingMod:
         """对话式控制入口。返回 (action, reply)；reply 非空就直接显示，不再走推理。"""
         return self._controller.handle(text, messages)
 
-    def start_audited_work(self, goal, project_path="", background=True):
+    def start_audited_work(self, goal, project_path="", background=True, resume=False,
+                           max_rounds=None):
         """审计版：强制挂监工脑（双卡一张干活一张目检），其余同 start_work。"""
-        return self.start_work(goal, project_path, background=background, force_watchdog=True)
+        return self.start_work(goal, project_path, background=background,
+                               force_watchdog=True, resume=resume, max_rounds=max_rounds)
 
     # ---- AI control plane ----
-    def _ai_start(self, goal, project_path=""):
-        self.start_work(goal, project_path)
+    def _ai_start(self, goal, project_path="", resume=False, max_rounds=None):
+        self.start_work(goal, project_path, resume=resume, max_rounds=max_rounds)
         return {"ok": True, "started": True, "goal": goal,
-                "project_path": project_path, "budget_sec": self.budget_sec}
+                "project_path": project_path, "resume": bool(resume),
+                "budget_sec": self.budget_sec}
 
-    def _ai_start_audited(self, goal, project_path=""):
-        self.start_audited_work(goal, project_path)
+    def _ai_start_audited(self, goal, project_path="", resume=False, max_rounds=None):
+        self.start_audited_work(goal, project_path, resume=resume, max_rounds=max_rounds)
         return {"ok": True, "started": True, "audited": True,
-                "goal": goal, "project_path": project_path, "budget_sec": self.budget_sec}
+                "goal": goal, "project_path": project_path, "resume": bool(resume),
+                "budget_sec": self.budget_sec}
 
     def _ai_stop(self):
         self.stop()
@@ -218,12 +268,27 @@ class PersistentThinkingMod:
              "description": "Start persistent work on a goal: the engine splits it into modules "
                             "and deepens each module round by round until stopped or budget "
                             "exhausted. Runs in background; poll with persistent_work.status. "
-                            "On dual-GPU a watchdog brain inspects progress independently.",
+                            "Set resume=true to continue an existing plan from saved progress "
+                            "(requires a matching project_path; falls back to fresh planning "
+                            "if none). On dual-GPU a watchdog brain inspects progress independently.",
              "parameters": {"type": "object", "properties": {
                  "goal": {"type": "string", "description": "one-line goal, e.g. 'optimize render to 60fps'"},
-                 "project_path": {"type": "string", "description": "project directory (optional)"}},
+                 "project_path": {"type": "string", "description": "project directory (optional)"},
+                 "resume": {"type": "boolean", "description": "continue from saved progress instead "
+                                                               "of re-planning (default false)"},
+                 "max_rounds": {"type": "integer", "description": "round cap for this run "
+                                                                  "(default instance setting)"}},
                  "required": ["goal"]},
              "handler": self._ai_start},
+            {"name": "persistent_work.resume_info",
+             "description": "Read-only check for a resumable prior plan (module count, rounds "
+                            "done, last module, goal). Use before persistent_work.start(resume=true) "
+                            "to ask the user whether to continue or start fresh. Writes nothing.",
+             "parameters": {"type": "object", "properties": {
+                 "project_path": {"type": "string", "description": "project directory to match "
+                                                                   "(optional)"}},
+                 "required": []},
+             "handler": lambda project_path="": self.resume_info(project_path)},
             {"name": "persistent_work.stop",
              "description": "Stop the persistent-work engine. READY only switches modules; "
                             "this is the real stop authority.",
@@ -304,6 +369,32 @@ def _selfcheck():
             respect_busy=False,
             inspect_fn=lambda p: ("VERDICT: visible\nISSUES: none\nNEXT: 继续\nDETAIL: 画面正常"))
         assert pt2._decide_watchdog() is True
+
+        # ---- 续跑：全新跑落盘后，resume_info 应检出，再续跑轮次接续 ----
+        with tempfile.TemporaryDirectory() as td2:
+            def ask3(prompt):
+                if "规划轮" in prompt:
+                    return ('{"modules":[{"id":"m1","name":"渲染","files":["a.js"],'
+                            '"plan":"光影"}]}')
+                work_n2["i"] += 1
+                return "PROGRESS: 第%d轮细化\nSTATUS: MORE\nNEXT: 继续" % work_n2["i"]
+            work_n2 = {"i": 0}
+            pt3 = PersistentThinkingMod(gateway="http://127.0.0.1:1", state_dir=td2,
+                                        ask_fn=ask3, force_watchdog=False,
+                                        max_rounds=3, between=0, respect_busy=False)
+            f1 = pt3.start_work("优化游戏", "/proj", background=False)
+            assert f1["rounds"] == 3, f1
+            info = pt3.resume_info("/proj")
+            assert info and info["available"] and info["rounds"] == 3, info
+            assert pt3.resume_info("/other") is None, "路径不匹配不该续跑"
+            # 续跑：从3轮接起，提高上限跑到5轮
+            f2 = pt3.start_work("优化游戏", "/proj", background=False, resume=True,
+                                max_rounds=5)
+            assert f2["rounds"] == 5 and f2["resumed"] is True, f2
+            assert len(f2["progress"]) == 5, "续跑应保留历史3轮+新增2轮"
+            print("PERSISTENT-THINKING MOD SELF-CHECK OK |",
+                  final["status"], final["rounds"], "rounds, dual-watchdog, resume OK")
+            return
         print("PERSISTENT-THINKING MOD SELF-CHECK OK |",
               final["status"], final["rounds"], "rounds, dual-watchdog OK")
 

@@ -29,12 +29,15 @@ def main():
                                   ask_fn=lambda p: "PROGRESS: 演示\nSTATUS: MORE\nNEXT: 继续",
                                   max_rounds=2, between=0, respect_busy=False)
         # 只替换执行端；detect / audit_answer / Controller 状态机全是真代码
+        resume_flags = []
         m._controller.start_fn = lambda goal, **kw: (
-            started.append(("plain", goal)), run_state.update(on=True),
-            {"ok": True, "budget_sec": kw.get("budget_sec")})[2]
+            started.append(("plain", goal)), resume_flags.append(kw.get("resume")),
+            run_state.update(on=True),
+            {"ok": True, "budget_sec": kw.get("budget_sec")})[3]
         m._controller.start_audited_fn = lambda goal, **kw: (
-            started.append(("audited", goal)), run_state.update(on=True),
-            {"ok": True, "audited": True})[2]
+            started.append(("audited", goal)), resume_flags.append(kw.get("resume")),
+            run_state.update(on=True),
+            {"ok": True, "audited": True})[3]
         m._controller.status_fn = lambda: {"status": "running" if run_state["on"] else "idle",
                                            "engine_alive": run_state["on"],
                                            "rounds": 3, "max_rounds": 10, "goal": "演示",
@@ -100,14 +103,38 @@ def main():
         print("\n=== 7. 截图层守卫（不真截图）===")
         _shot._selftest()
 
-        print("\n=== 8. AI 工具面 ===")
+        print("\n=== 8. 续跑两问：审计Y → 续跑问 → Y续跑 / N全新 ===")
+        info = {"available": True, "modules": 3, "rounds": 12,
+                "note": "3 模块 / 已跑 12 轮", "module_names": ["渲染", "HUD", "战斗"]}
+        m._controller.resume_info_fn = lambda: info
+        dual[0] = True
+        started.clear(); resume_flags.clear(); run_state["on"] = False
+        assert show("dual-ask", "持续模式：接着优化") == "ask-audit"
+        assert show("audit-Y", "Y") == "ask-resume", "审计确认后应转续跑问"
+        assert started == [], "续跑问阶段不该已启动"
+        assert show("resume-Y", "Y") == "v2-start"
+        assert started[-1][0] == "audited" and resume_flags[-1] is True, (started, resume_flags)
+        # 回 N → 全新跑（resume=False）
+        started.clear(); resume_flags.clear(); run_state["on"] = False
+        show("dual-ask", "持续模式：重新规划")
+        show("audit-Y", "Y")
+        assert show("resume-N", "N") == "v2-start"
+        assert resume_flags[-1] is False, resume_flags
+        # 无历史方案 → 审计确认后直接启动，不追问
+        m._controller.resume_info_fn = lambda: None
+        started.clear(); run_state["on"] = False
+        show("dual-ask", "持续模式：全新任务")
+        assert show("audit-Y-direct", "Y") == "v2-start"
+        print("  resume two-stage: OK")
+
+        print("\n=== 9. AI 工具面 ===")
         tools = m.ai_tools()
-        assert len(tools) == 5, len(tools)
+        assert len(tools) == 6, len(tools)
         print("  persistent_work tools: %d" % len(tools))
         for t in tools:
             print("   -", t["name"])
 
-        print("\n=== 9. 触发解析补充用例 ===")
+        print("\n=== 10. 触发解析补充用例 ===")
         assert _tg.detect("<system-reminder>x</system-reminder>\n/persist 修 bug") == ("start", "修 bug")
         assert _tg.audit_answer("好") == "yes" and _tg.audit_answer("算了") == "no"
         print("  trigger wrappers / audit verdict: OK")

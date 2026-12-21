@@ -53,6 +53,9 @@ stop       只在 stop() / 预算 / 轮次上限触发
    下一句回 Y 起审计版（带监工脑）、回 N 起普通版。pending 带 TTL（默认 300s），
    非 Y/N 放行普通聊天且不吞后续。单实例互斥（已有任务在跑则拒绝），
    任务运行中才认大白话「停一下/暂停」为收敛指令，没跑时当普通聊天。
+   **续跑两问**：审计确认后（或单卡直接），若 `resume_info()` 检测到匹配的历史方案，
+   再回一条 Y/N——回 Y 续跑（跳过拆解、接着上次进度与模块干，省十几分钟、方案不漂移），
+   回 N 全新规划。路径不匹配或模块清单缺失时静默退回全新规划，不打扰用户。
 3. **截图层 `shot.py`**（监工的眼睛）：一次性静态 HTTP 服务 → headless 浏览器命令行截图 →
    截完立刻关服务，不留后台进程、不占推理会话、不碰 browser MCP。
    **绝不用 `file://`**（Vite 产物相对路径会被 CORS 拦成加载失败）。截图转 base64 交给
@@ -68,12 +71,12 @@ stop       只在 stop() / 预算 / 轮次上限触发
 |---|---|
 | `gateway_brain.py` | 网关推理客户端 + 单/双卡感知（`/health` 的 mode/gate/active/depth） |
 | `planner.py` | 规划驱动：连拆 2 轮 + 第 3 轮校验 → 模块清单；鲁棒 JSON 抠取 |
-| `engine.py` | 逐模块深耕主循环：READY/MORE、护栏、状态落盘、监工回灌 |
+| `engine.py` | 逐模块深耕主循环：READY/MORE、护栏、状态落盘、监工回灌；`load_resume_state()` 只读恢复历史进度 |
 | `watchdog.py` | 双卡监工：独立会话 + 四行结论解析 + 回灌行生成 |
-| `trigger.py` | 对话触发解析：起停/进度/注入/审计 Y/N，包装鲁棒，零副作用 |
-| `ctl.py` | 控制状态机：双卡审计询问 → Y/N 消费 → 审计版/普通版分流，单实例互斥 |
+| `trigger.py` | 对话触发解析：起停/进度/注入/审计 Y/N/续跑 Y/N，包装鲁棒，零副作用 |
+| `ctl.py` | 控制状态机：双卡审计询问 → 续跑询问 → Y/N 消费 → 审计版/普通版分流 + resume 标志，单实例互斥 |
 | `shot.py` | 监工截图：一次性 HTTP + headless 截图 + base64 + 有限超时 |
-| `mod.py` | 入口：组装三层，按网关 mode 自动决定挂不挂监工，暴露 5 个 AI 工具 |
+| `mod.py` | 入口：组装三层，按网关 mode 自动决定挂不挂监工，暴露 6 个 AI 工具（含 resume_info） |
 
 ## 挂载
 
@@ -98,9 +101,17 @@ action, reply = pt.handle_chat("Y")
 pt.handle_chat("持续指令：先做光影")
 pt.handle_chat("持续进度")
 pt.handle_chat("停止持续")
+
+# 续跑：检测到历史方案时，对话里审计确认后会再问一次「续跑 Y/N」
+# 也可直接查 + 显式启动（AI 工具同款）：
+info = pt.resume_info("G:/my-game")     # None 或 {modules,rounds,note,...}
+pt.start_work("把游戏渲染优化到 60fps", project_path="G:/my-game",
+              resume=True, max_rounds=400)   # 跳过规划，从上次进度接着干
 ```
 
 `inspect_fn(prompt) -> reply` 需返回四行：`VERDICT / ISSUES / NEXT / DETAIL`（框架解析容错）。不传时用网关纯文本推理代替（无真实目检，仅演示）。
+
+**续跑细节**：`resume=True` 读 `modules.json` + `state.json`，校验项目路径匹配且 `rounds>0`，然后跳过拆解/验证、恢复轮次与模块进度，从上次 `current_module` 接着干。路径不匹配或模块清单缺失会安全退回全新规划。若上次已跑满旧上限，需传更大的 `max_rounds` 才会继续。`resume_info()` 是只读检测，不写任何文件。
 
 状态落在 `mods/persistent-working/.state/`：`state.json`（进度）、`modules.json`（定稿清单）、`watchdog.json`（监工最新结论）。该目录被 `.gitignore` 忽略。
 
