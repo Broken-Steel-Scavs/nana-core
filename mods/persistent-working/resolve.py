@@ -5,7 +5,8 @@
   ① 项目路径写死具体项目 → 从 goal 文本自动提取（支持 Windows 盘符与 POSIX 绝对路径）；
      提取不到就在 output_root 下按确定性命名新建项目目录（同一目标每次同一目录，续跑不失效）。
   ② @文件引用没解析 → 展开 @路径 为文件内容拼进 goal；不存在/读取失败明确标注，不静默吞掉。
-  ③ 监工对纯文本任务也截图 → 按任务类型自动开关（文本创作类默认关监工，截图对纯文本无意义）。
+  ③ 监工不该对纯文本任务截图 → 监工是通用机制、按 task_type 特化验收维度
+     （文本查一致性/假落盘，代码看画面/构建），默认一律开，显式 watchdog=False 可关。
 
 纯 stdlib、零私有路径、跨平台。显式传入 project_path / watchdog 时覆盖自动判断。
 """
@@ -97,7 +98,7 @@ def default_project_dir(goal, task_type="code", output_root=None, create_dir=Tru
 
 
 def detect_task_type(goal):
-    """判断任务类型，决定监工要不要开。返回 'text'（文本创作）或 'code'（代码/通用）。"""
+    """判断任务类型，决定规划拆法与监工验收维度。返回 'text'（文本创作）或 'code'（代码/通用）。"""
     s = str(goal or "").lower()
     text_hits = sum(1 for w in _TEXT_TASK_WORDS if w in s)
     code_hits = sum(1 for w in _CODE_TASK_WORDS if w in s)
@@ -108,12 +109,15 @@ def detect_task_type(goal):
 
 def resolve_goal(goal, project_path=None, watchdog=None, output_root=None,
                  create_dir=True):
-    """通用目标解析：展开 @引用、提取项目路径、按任务类型定监工。
+    """通用目标解析：展开 @引用、提取项目路径、判定任务类型与监工开关。
 
     返回 dict：{goal, project_path, watchdog, task_type, project_auto}。
     project_path / watchdog 显式传入时覆盖自动判断。
     路径只认 goal 原文里的明确指定；@引用文件里写的"建议目录"不算用户指定，避免跑偏。
     create_dir=False 时只算确定性目录、不落盘（控制层预检用，避免副作用）。
+
+    ★ 监工是通用机制、按任务特化（不是按类型开关）：文本任务更需要监工
+      （抓假落盘/OOC/伏笔漏收），验收维度由 task_type 决定；默认一律开。
     """
     raw = str(goal or "").strip()
     expanded = _expand_at_refs(raw)
@@ -124,8 +128,7 @@ def resolve_goal(goal, project_path=None, watchdog=None, output_root=None,
                                  output_root=output_root, create_dir=create_dir)
         auto = True
     task = detect_task_type(expanded)
-    # 文本创作任务默认不开监工（截图对纯文本无意义，还占带宽）；显式 watchdog=True 可强制开
-    wd = (task == "code") if watchdog is None else bool(watchdog)
+    wd = True if watchdog is None else bool(watchdog)
     return {
         "goal": expanded,
         "project_path": pp,
@@ -146,7 +149,8 @@ def _selftest():
             f.write("# brief\n目标项目目录：/tmp/proj-novel\n这是写小说的任务。\n刀法：性格反噬。\n")
         rr = resolve_goal("@%s 开始写小说" % ref, output_root=td)
         assert "性格反噬" in rr["goal"], "@引用应展开成文件内容"
-        assert rr["task_type"] == "text" and rr["watchdog"] is False, "文本任务应自动关监工"
+        assert rr["task_type"] == "text" and rr["watchdog"] is True, \
+            "文本任务也应开监工（按 task_type 特化验收维度，不关）"
         # ★ 引用文件里的"建议目录"不算用户指定 → 自动在 output 下建项目目录
         assert rr["project_auto"] is True, "没指定目录应自动建项目"
         assert rr["project_path"].replace("\\", "/").startswith(td.replace("\\", "/")), \
@@ -162,9 +166,11 @@ def _selftest():
         assert rc["task_type"] == "code" and rc["watchdog"] is True, "代码任务应开监工"
         assert rc["project_path"].replace("\\", "/").endswith("proj-game"), rc["project_path"]
         assert rc["project_auto"] is False, "显式指定路径不该标自动"
-        # 显式 watchdog 覆盖自动判断
-        ro = resolve_goal("写小说", watchdog=True, output_root=td)
-        assert ro["watchdog"] is True, "显式 watchdog=True 应覆盖自动判断"
+        # 显式 watchdog 覆盖默认
+        ro = resolve_goal("写小说", watchdog=False, output_root=td)
+        assert ro["watchdog"] is False, "显式 watchdog=False 应能关闭监工"
+        ro2 = resolve_goal("写小说", watchdog=True, output_root=td)
+        assert ro2["watchdog"] is True, "显式 watchdog=True 应开启监工"
         # 不存在的 @引用明确标注
         rn = resolve_goal("@%s 写小说" % os.path.join(td, "nope.md"), output_root=td)
         assert "[引用文件不存在" in rn["goal"], "缺失引用不该静默吞掉"

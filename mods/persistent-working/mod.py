@@ -123,7 +123,7 @@ class PersistentThinkingMod:
         """
         run_max = int(max_rounds) if max_rounds else self.max_rounds
         # 通用目标解析（2026-12-22）：展开 @引用、从 goal 提取项目路径（没有就确定性
-        # 自动新建）、按任务类型决定监工默认开关。显式 project_path/force_watchdog 覆盖。
+        # 自动新建）、判定任务类型（决定规划拆法与监工验收维度）。显式参数覆盖。
         r = _resolve.resolve_goal(goal, project_path=project_path or None,
                                   watchdog=force_watchdog, output_root=self.output_root)
         goal = r["goal"]
@@ -151,30 +151,32 @@ class PersistentThinkingMod:
                 self.log("[持续工作] 续跑：加载已有 %d 个模块 / %d 轮进度（跳过规划）" % (
                     len(modules), rd["rounds"]))
             else:
-                modules = self.planner.plan(goal, project_path, fallback_name=goal[:40])
+                modules = self.planner.plan(goal, project_path, fallback_name=goal[:40],
+                                            task_type=self._task_type)
                 self._modules = modules
                 with open(self._modules_path, "w", encoding="utf-8") as f:
                     json.dump({"version": 2, "project_path": project_path,
                                "modules": modules, "current_module": modules[0]["id"]},
                               f, ensure_ascii=False, indent=1)
-            # 2) 单卡/双卡：决定是否挂监工
+            # 2) 单卡/双卡：决定是否挂监工（监工是通用机制、按 task_type 特化验收维度）
             wd = None
-            # 单卡不挂监工；双卡下文本创作类任务也不挂（截图无意义、还占带宽）
             wd_on = (force_watchdog if force_watchdog is not None
                      else (self._decide_watchdog() and r["watchdog"]))
             if wd_on:
+                is_text = self._task_type == "text"
                 wd = Watchdog(
                     goal, project_path, inspect=self.inspect_fn, plan_fn=self.plan_fn,
                     brain=self.brain, log=self.log,
                     result_path=os.path.join(self.state_dir, "watchdog.json"),
                     modules_path=os.path.join(self.state_dir, "watchdog_modules.json"),
                     verify_mode=self.verify_mode, replan=self.watchdog_replan,
-                    timeout=self.watchdog_timeout,
+                    timeout=self.watchdog_timeout, task_type=self._task_type,
                     game_project=self.game_project or project_path)
-                self.log("[持续工作] 双卡模式：已挂独立监工脑（三轮规划出验收清单，每 %d 轮按清单目检回灌）"
-                         % self.watchdog_every)
+                self.log("[持续工作] 双卡模式：已挂独立监工脑（%s，三轮规划出验收清单，每 %d 轮按清单目检回灌）"
+                         % ("文本一致性/假落盘审计" if is_text else "画面/构建验收",
+                            self.watchdog_every))
             else:
-                self.log("[持续工作] 不挂监工（单卡避免抢带宽 / 文本创作任务无需截图）")
+                self.log("[持续工作] 不挂监工（单卡避免抢带宽，或显式关闭）")
             self.engine.watchdog = wd
             # 3) 逐模块深耕（续跑时带恢复数据，跳过轮次清零）
             self.engine.run(goal, project_path, modules,
@@ -283,12 +285,14 @@ class PersistentThinkingMod:
 
     def _ai_inspect(self, dist_dir=None, url=None, goal="", project_path="",
                     module="", wait_sec=4, timeout=90, verify_mode="auto",
-                    checklist=None):
-        """监工目检：按项目类型采证据（web 截图 / 非 web 构建）→ 干净会话判决。
+                    checklist=None, task_type=""):
+        """监工目检：按项目类型采证据 → 干净会话判决。
 
         双证据（2026-12-21）：verify_mode=auto 按项目特征判 screenshot/build；
         代码/文件/目录证据无论哪类都采。checklist 非空时按验收清单逐项验收、
         只报失败项（FAILS）。dist_dir 省略时从 project_path/dist 推。
+        ★ 按任务特化（2026-12-22）：task_type='text' 时跳过截图/构建，
+        只读文件核对一致性与假落盘，不评文笔。
         """
         from watchdog import build_watchdog_prompt, parse_watchdog, _read_json
         _goal = goal or self._goal
@@ -297,9 +301,12 @@ class PersistentThinkingMod:
             cl_path = os.path.join(self.state_dir, "watchdog_modules.json")
             cl_obj = _read_json(cl_path)
             checklist = cl_obj.get("modules") if cl_obj else None
-        mode = _shot.detect_verify_mode(_proj, explicit=None if verify_mode == "auto" else verify_mode)
+        is_text = str(task_type).lower() == "text"
+        mode = ("text" if is_text else
+                _shot.detect_verify_mode(_proj, explicit=None if verify_mode == "auto"
+                                         else verify_mode))
         b64, evidence_text, notes = None, "", []
-        if dist_dir or url or mode == "screenshot":
+        if not is_text and (dist_dir or url or mode == "screenshot"):
             try:
                 d = dist_dir or os.path.join(str(_proj).replace("\\", "/").rstrip("/"), "dist")
                 if os.path.isdir(d):
@@ -328,15 +335,19 @@ class PersistentThinkingMod:
                 bev, bnote = _shot.collect_build_evidence(_proj, timeout=min(timeout, 120))
                 evidence_text += "\n\n" + bev
                 notes.append(bnote)
+            if is_text:
+                notes.append("文本任务跳过截图/构建，仅文件证据")
         except Exception as ex:  # noqa: BLE001
             notes.append("证据采集失败:%s" % ex)
         prompt = build_watchdog_prompt(
             _goal, _proj, {"name": module} if module else None, [], url or "",
-            verify_mode=mode, checklist=checklist)
+            verify_mode=mode, checklist=checklist, task_type=task_type)
         if evidence_text:
             prompt += "\n【本轮证据（代码/文件/目录/构建输出，请据此逐项验收）】\n" + evidence_text + "\n"
         reply = self.brain.ask(
-            "你是独立监工，只凭证据验收画面/构建，不要修改源码。严格输出判决四行。",
+            ("你是文本一致性验收官，读文件核对一致性与假落盘，不评文笔、不改文件。严格输出判决四行。"
+             if is_text else
+             "你是独立监工，只凭证据验收画面/构建，不要修改源码。严格输出判决四行。"),
             prompt, max_tokens=256, temperature=0.3, fallback="", image_b64=b64)
         wd = parse_watchdog(reply, 0)
         wd["ok"] = True
@@ -355,7 +366,8 @@ class PersistentThinkingMod:
                             "project_path is extracted from the goal or auto-created under "
                             "output_root when omitted. Set resume=true to continue an existing "
                             "plan from saved progress. On dual-GPU a watchdog brain inspects "
-                            "code/game progress independently (auto-disabled for text writing).",
+                            "progress independently with task-specific criteria (visual/build "
+                            "for code, consistency/landing checks for text writing).",
              "parameters": {"type": "object", "properties": {
                  "goal": {"type": "string", "description": "one-line goal, e.g. 'optimize render to 60fps'"},
                  "project_path": {"type": "string", "description": "project directory (optional)"},
@@ -400,8 +412,9 @@ class PersistentThinkingMod:
                             "or non-web build output + code/file/dir evidence), feed it to a clean "
                             "reasoning session and return a four-line verdict. With a checklist it "
                             "verifies item by item and reports only failures (FAILS). verify_mode="
-                            "auto picks screenshot/build from the project; screenshot needs a local "
-                            "headless browser and the service starts/stops per call.",
+                            "auto picks screenshot/build from the project; task_type='text' skips "
+                            "screenshots and audits file consistency/landing instead. Screenshot "
+                            "needs a local headless browser and the service starts/stops per call.",
              "parameters": {"type": "object", "properties": {
                  "dist_dir": {"type": "string", "description": "built dist directory with index.html "
                                                                "(optional; inferred from project_path/dist)"},
@@ -413,7 +426,9 @@ class PersistentThinkingMod:
                  "verify_mode": {"type": "string", "description": "auto/screenshot/build (default auto)"},
                  "checklist": {"type": "array", "description": "optional acceptance checklist from "
                                                                "watchdog_modules.json; when given, "
-                                                               "verify item by item, report only failures"}},
+                                                               "verify item by item, report only failures"},
+                 "task_type": {"type": "string", "description": "text/code (optional; text audits "
+                                                                "file consistency instead of screenshots)"}},
                  "required": []},
              "handler": self._ai_inspect},
         ]
@@ -471,7 +486,7 @@ def _selfcheck():
         assert pt2._decide_watchdog() is True
         assert pt2.verify_mode == "build"
 
-        # ---- 通用目标解析（2026-12-22）：@引用 / 自动项目目录 / 文本任务关监工 ----
+        # ---- 通用目标解析（2026-12-22）：@引用 / 自动项目目录 / 监工按任务特化 ----
         with tempfile.TemporaryDirectory() as td3:
             brief = os.path.join(td3, "brief.md")
             with open(brief, "w", encoding="utf-8") as f:
@@ -491,7 +506,23 @@ def _selfcheck():
             assert os.path.isdir(pt4._goal_path), "自动项目目录应已创建"
             st4 = pt4.status()
             assert st4["task_type"] == "text" and st4["project_auto"] is True, st4
-            assert st4["watchdog"] is False, "文本任务不该挂监工"
+            assert st4["watchdog"] is False, "单卡不挂监工（与任务类型无关）"
+            # 双卡下文本任务也挂监工，且切到文本一致性审计维度
+            seen_text_wd = {"called": False}
+            def text_inspect(prompt):
+                assert "文本一致性审计" in prompt and "抓假落盘" in prompt, prompt
+                seen_text_wd["called"] = True
+                return "VERDICT: visible\nISSUES: none\nNEXT: 继续\nDETAIL: 已落盘"
+            pt5 = PersistentThinkingMod(
+                gateway="http://127.0.0.1:1", state_dir=td3,
+                ask_fn=ask4, output_root=td3, force_watchdog=True,
+                watchdog_every=1, max_rounds=1, between=0, respect_busy=False,
+                verify_mode="screenshot", plan_fn=plan2, inspect_fn=text_inspect)
+            pt5.start_work("@%s 开始写小说" % brief.replace("\\", "/"),
+                           background=False)
+            assert pt5.engine.watchdog and pt5.engine.watchdog.task_type == "text", \
+                "文本任务双卡下应挂文本特化监工"
+            assert seen_text_wd["called"], "文本监工应执行一致性审计（不走截图分支）"
 
         # ---- 续跑：全新跑落盘后，resume_info 应检出，再续跑轮次接续 ----
         with tempfile.TemporaryDirectory() as td2:
