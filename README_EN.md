@@ -10,7 +10,7 @@
 >
 > ```
 > Install nana-core from https://github.com/Broken-Steel-Scavs/nana-core . I'm not technical and I don't know how to use GitHub.
-> Follow the repo's AGENTS.md / SKILL.md exactly: run python bootstrap.py once to assemble ALL 7 official MODs
+> Follow the repo's AGENTS.md / SKILL.md exactly: run python bootstrap.py once to assemble ALL 9 official MODs
 > (persona / memory / emotion / desktop / bundle / persistent-working / autonomous-mind).
 > Do NOT run the bare skeleton alone, do NOT hand-write your own MODs or use CORE_MODS to trim the set,
 > and do NOT treat examples/demo.py's mock backend as a real install.
