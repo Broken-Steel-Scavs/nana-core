@@ -58,6 +58,25 @@ def session_fingerprint(messages):
         return ""
 
 
+def needs_vision(messages):
+    """判断 OpenAI 格式 messages 是否携带图像/多模态内容（AMD 无视觉后端要避开）。"""
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        c = m.get("content")
+        if isinstance(c, list):
+            for x in c:
+                if isinstance(x, dict):
+                    t = str(x.get("type") or "").lower()
+                    if t in ("image_url", "image", "input_image") or "image" in t:
+                        return True
+        elif isinstance(c, str):
+            low = c[:256].lower()
+            if "data:image/" in low or "<image>" in low:
+                return True
+    return False
+
+
 def instance_fingerprint(messages):
     """会话实例指纹：全部 user 文本序列 md5[:12]。
     两个不同会话即使开场相同，只要后续文本不同 -> ifp 不同 -> 不会被误判同会话。"""
@@ -192,7 +211,7 @@ class Dispatcher:
         }
         self._stats = {"picked": {n: 0 for n in self.names}, "affinity_hit": 0,
                        "instance_hit": 0, "new_session": 0, "fallback": 0,
-                       "split_same": 0}
+                       "split_same": 0, "vision_redirect": 0}
         # PCIe 带宽闸门：默认开，CORE_PREFILL_GATE=0 可关闭；高优先级后端由 CORE_PREFILL_HIGH 指定
         if gate_enabled is None:
             gate_enabled = os.environ.get("CORE_PREFILL_GATE", "1") != "0"
@@ -232,8 +251,17 @@ class Dispatcher:
         alive = [b for b in self.backends if self._alive(b)]
         pool = alive or self.backends       # 全挂时也要选一个，让上游报错而不是本地空转
 
+        # 多模态请求只走声明了 vision=True 的后端（AMD Vulkan 自动禁视觉，见 gateway/hw_probe.py）。
+        # 若所有后端都无视觉，则退回全集，让上游明确报错而不是本地空转。
+        vis = needs_vision(messages)
+        if vis and any(b.get("vision", True) for b in pool):
+            filtered = [b for b in pool if b.get("vision", True)]
+            if len(filtered) != len(pool):
+                self._stats["vision_redirect"] += 1
+            pool = filtered
+
         chosen = None
-        if prefer and prefer in self.by_name:
+        if prefer and prefer in self.by_name and (not vis or self.by_name[prefer].get("vision", True)):
             chosen = self.by_name[prefer]
         else:
             # 0) 同实例并发强制分散：同 ifp 的上次请求仍在飞 -> 强制换卡，真并行
@@ -303,6 +331,7 @@ class Dispatcher:
             return {
                 "backends": [
                     {"name": b["name"], "url": b["url"], "port": b["port"],
+                     "vision": bool(b.get("vision", True)), "gpu": b.get("gpu", ""),
                      "alive": self._alive(b), "inflight": self._inflight[b["name"]],
                      "queue": q[b["name"]]}
                     for b in self.backends
@@ -313,6 +342,7 @@ class Dispatcher:
                 "new_session": self._stats["new_session"],
                 "fallback": self._stats["fallback"],
                 "split_same": self._stats["split_same"],
+                "vision_redirect": self._stats["vision_redirect"],
                 "prefill_gate": self.prefill_gate.stats(),
             }
 
@@ -423,5 +453,23 @@ if __name__ == "__main__":
     g3 = PrefillGate(high_name="b8080", enabled=False, wait_cap=1.0)
     assert g3.acquire("b8082") is False, "关闭时不应拿令牌"
     print("  prefill 闸门开关 OK（关闭=不干预）")
+
+    # ★ 多模态路由：带图请求只走 vision=True 后端（AMD Vulkan 自动禁视觉）
+    BV = [
+        {"name": "b8080", "url": "http://127.0.0.1:8080/v1", "port": 65531, "vision": True},
+        {"name": "b8082", "url": "http://127.0.0.1:8082/v1", "port": 65532, "vision": False},
+    ]
+    dv = Dispatcher(BV)
+    plain = [{"role": "user", "content": "描述一下"}]
+    vmsg = [{"role": "user", "content": [
+        {"type": "text", "text": "这张图是什么"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}]
+    assert needs_vision(plain) is False and needs_vision(vmsg) is True
+    p0 = dv.pick(plain)["name"]
+    dv.exit_inflight(p0)
+    assert dv.pick(vmsg)["name"] == "b8080", "带图请求应走 vision=True 后端"
+    assert dv.stats()["vision_redirect"] >= 1, "应记录 vision_redirect"
+    assert dv.pick(vmsg, prefer="b8082")["name"] == "b8080", "prefer 不得越过多模态能力"
+    print("  多模态能力路由 OK")
 
     print("\nALL SELF-TESTS PASSED")

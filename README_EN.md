@@ -44,7 +44,7 @@ One process per card, two backends, one unified gateway entry point. Real-world 
 - **~60 tok/s average** (steady-state decode with hot cache; MTP draft=2 + full expert-cache hits)
 - Two sessions land on separate cards, truly parallel, zero OOM, zero timeouts
 - First token enters steady decode; the gate serializes the bandwidth-heavy phase so the two cards don't fight
-- The secondary card keeps the visual projector in VRAM (MoE cache tuned to free contiguous blocks) — vision is not sacrificed
+- **AMD secondary auto-disables vision**: llama.cpp disables host buffer import on AMD Vulkan, so the 858 MB mmproj projector fragments contiguous VRAM and causes OOM on long contexts. AMD backends skip `--mmproj` automatically, and the gateway routes image requests to the NVIDIA/CUDA backend
 
 > Full war story, memory accounting and source-level evidence: `docs/双卡并发-使用说明.md` (Chinese).
 
@@ -83,6 +83,7 @@ You have consumer GPUs, want to run a sparsely-activated model (e.g. Qwen4-35B-A
 - `session_fp` = hash of the first user message → session family, sticks to the original card across turns to reuse KV / expert cache.
 - `instance_fp` = hash of the full user-message sequence → distinguishes "different sessions with the same opening line", forcing them onto different cards for real parallelism.
 - Backend health probing: dead backends are excluded from dispatch, auto-fallback to live ones.
+- **Vision-capability routing**: `gateway/hw_probe.py` detects GPU vendor cross-platform and tags each backend with `vision`. AMD Vulkan is auto-marked vision-less; image requests only go to `vision=true` backends (`CORE_AUTO_VISION=0` to disable, or set `"vision":true/false` explicitly in `CORE_BACKENDS`).
 
 ### 2. First-token gate (the multi-GPU core, rare in the wild)
 - The bottleneck isn't "which backend" — it's that **multiple llama-servers prefilling simultaneously fight over the same memory/PCIe bandwidth** (especially with MoE experts offloaded to CPU).
@@ -216,7 +217,7 @@ python -m gateway.server
 For dual GPUs just add a second backend to `CORE_BACKENDS` — the gate enables automatically:
 
 ```bash
-CORE_BACKENDS='[{"name":"b0","url":"http://127.0.0.1:8080/v1"},{"name":"b1","url":"http://127.0.0.1:8082/v1"}]' \
+CORE_BACKENDS='[{"name":"b0","url":"http://127.0.0.1:8080/v1","vision":true},{"name":"b1","url":"http://127.0.0.1:8082/v1","gpu":"amd","backend":"vulkan"}]' \
 CORE_PREFILL_GATE=1 python -m gateway.server
 ```
 

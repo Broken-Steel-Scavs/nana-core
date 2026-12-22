@@ -20,6 +20,8 @@ r"""nana-core 网关主入口 —— 零人格的 OpenAI 兼容推理代理。
   CORE_BACKENDS    后端列表 JSON，形如 [{"name":"b0","url":"http://127.0.0.1:8080/v1"}]
   CORE_MODEL       模型 id（默认 local）
   CORE_PREFILL_GATE 首 token 闸门开关（默认 1，设 0 关）
+  CORE_AUTO_VISION  自动识别 AMD Vulkan 并关其视觉能力（默认 1，设 0 关）；
+                    也可在 CORE_BACKENDS 每项写 "vision":true/false 显式覆盖
 
 AI 控制面（面向"小白 + 差设备 + 靠 AI 助手找开源"的场景）：
   GET  /capabilities  -> 这是什么、装了哪些 MOD、每个工具干什么（AI 一读就懂）
@@ -36,7 +38,7 @@ import urllib.error
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from gateway import context, time_context, continue_gen
+from gateway import context, time_context, continue_gen, hw_probe
 from gateway.queue import InferenceQueue, QueueTimeout
 from dispatch.dispatcher import Dispatcher, PrefillGate
 
@@ -55,6 +57,9 @@ try:
 except Exception:
     BACKENDS = [{"name": "b0", "url": "http://127.0.0.1:8080/v1"}]
 
+# AMD Vulkan 自动禁视觉（见 gateway/hw_probe.py）：识别到 AMD 后端就标 vision=False，
+# 带图请求由 Dispatcher.pick() 自动路由到有视觉能力的后端；显式 vision 字段优先。
+hw_probe.annotate_backends(BACKENDS)
 DISPATCHER = Dispatcher(BACKENDS)
 GATE = PrefillGate(high_name=BACKENDS[0]["name"], enabled=GATE_ENABLED) if len(BACKENDS) > 1 else None
 QUEUE = InferenceQueue()

@@ -44,7 +44,7 @@
 - 平均速度 **~60 tok/s**（热缓存命中时的稳态 decode；MTP draft=2 + 专家缓存全命中）
 - 两路会话分别落到两张卡，真并行，零 OOM、零超时
 - 首 token 后进入稳态 decode，带宽密集期被闸门串行化，互不抢道
-- 副卡视觉投影保留在显存内（MoE cache 精算腾连续块），看图能力不阉割
+- **AMD 副卡自动砍多模态识图**：识别到 AMD Vulkan 即不加载 `--mmproj`（llama.cpp 禁 AMD host import，858MB 视觉投影会切碎连续块致长上下文 OOM），带图请求由网关自动路由到有视觉的 NVIDIA 卡
 
 > 完整的踩坑记录、显存账、源码级证据见 `docs/双卡并发-使用说明.md`。
 
@@ -83,6 +83,7 @@
 - `session_fp` = 首条 user 文本哈希 → 会话族，多轮贴回原卡，复用 KV / 专家缓存。
 - `instance_fp` = 全部 user 文本序列哈希 → 区分"同开场的不同会话"，强制分散到不同卡，实现真并行。
 - 后端探活：挂掉的后端不参与分发，自动降级到存活卡。
+- **视觉能力路由**：`gateway/hw_probe.py` 跨平台识别 GPU 厂商并标注后端 `vision` 能力；AMD Vulkan 自动关视觉，带图请求只走 `vision=true` 的后端（`CORE_AUTO_VISION=0` 可关，也可在 `CORE_BACKENDS` 里显式写 `"vision":true/false`）。
 
 ### 2. 首 token 闸门（多卡调度核心，全网少见）
 - 瓶颈不在"选哪个后端"，而在**多个 llama-server 同时 prefill 会抢同一条内存/PCIe 带宽**（MoE 专家 offload 到 CPU 时尤其明显）。
@@ -218,7 +219,7 @@ python -m gateway.server
 双卡只需在 `CORE_BACKENDS` 里多加一个后端，闸门自动启用：
 
 ```bash
-CORE_BACKENDS='[{"name":"b0","url":"http://127.0.0.1:8080/v1"},{"name":"b1","url":"http://127.0.0.1:8082/v1"}]' \
+CORE_BACKENDS='[{"name":"b0","url":"http://127.0.0.1:8080/v1","vision":true},{"name":"b1","url":"http://127.0.0.1:8082/v1","gpu":"amd","backend":"vulkan"}]' \
 CORE_PREFILL_GATE=1 python -m gateway.server
 ```
 
