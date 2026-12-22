@@ -70,6 +70,11 @@ def norm_modules(data):
         name = str(m.get("name") or m.get("name_zh") or m.get("模块") or "").strip()
         if not name:
             continue
+        # ★ 容错（2026-12-22）：模型偶尔把 @引用标记/整段提示词当模块名吐出来
+        # （压缩后目标召回错位的典型症状）。这类垃圾模块会让每轮 prompt 爆掉且
+        # 永远落不了盘，直接过滤，宁可退回兜底单模块也不带病开工。
+        if "=====" in name or "引用文件" in name or len(name) > 60:
+            continue
         files = m.get("files") or []
         if isinstance(files, str):
             files = [files]
@@ -100,64 +105,41 @@ def merge_modules(old, new):
 def build_plan_prompt(goal, project_path, pass_no=1, prev_modules=None, task_type=""):
     """规划轮：连着拆两轮（骨架相同，只有 pass 说明和 prev_modules 变化）。
 
-    ★ 按任务类型特化拆法：task_type='text' 时按人物线/伏笔簇/卷拆，
-      不套用游戏/代码项目的模块示例，避免长篇创作被带偏成游戏规划。
+    ★ 2026-12-22 主人定：去掉一切按题材（小说/游戏）分的 prompt 特化。
+    任务类型细节写在总目标里，由模型从项目实际内容出发自己拆——prompt 本身
+    不预设任何题材的模块示例，这才是通用。task_type 仅保留兼容调用点。
     """
-    is_text = str(task_type).lower() == "text"
     head = ["【持续模式 · 规划轮 第%d/%d 轮】" % (pass_no, PLAN_PASSES),
             "总目标：" + goal, "项目地址：" + project_path, ""]
-    if is_text:
-        schema = ('{"modules":[{"id":"m1","name":"人物线或伏笔簇或卷",'
-                  '"files":["涉及的文件，如 STORY-BIBLE.md / chapters/ch001.md"],'
-                  '"plan":"这条线本轮要写/深化什么"}]}')
-        if pass_no == 1:
-            body = [
-                "总目标里已经写清了拆模块的方法（按人物线/伏笔簇/卷/设定块拆，不按章拆）。"
-                "严格按总目标里的【模块拆分】规矩来，不要套用任何游戏/代码项目的模块概念。",
-                "每个模块独立开工、有明确落点（哪份设定文档、哪几章正文）、细化时有具体可写的内容。",
-                "只输出模块清单 JSON，不要复述总目标里的内容，也不要把引用标记当模块名。",
-            ]
-        else:
-            body = [
-                "这是你上一轮拆出的模块清单：",
-                json.dumps({"modules": prev_modules or []}, ensure_ascii=False),
-                "",
-                "再连着拆一轮：按总目标里的【模块拆分】规矩把每条线拆得更准、更可执行，"
-                "补漏、合并重叠、写清每条线具体写什么。这是定稿前最后一轮拆解。",
-            ]
+    schema = ('{"modules":[{"id":"m1","name":"模块名","files":["相对项目根的路径"],'
+              '"plan":"这个模块准备细化什么"}]}')
+    if pass_no == 1:
+        body = [
+            "先读一遍这个项目的结构和现有内容，然后把它拆成可以逐一细化的模块。"
+            "模块类型完全从项目实际内容出发，不要套用任何预设的模块概念。",
+            "拆的标准：每个模块能独立开工、有明确的落点（哪份文档/文件、哪几处内容）、"
+            "细化时有具体可做的内容。模块数量按项目规模定，别为了凑数硬拆。",
+            "只输出模块清单 JSON；模块名要能反映这个项目的实际内容，"
+            "不要把引用标记、路径或占位符当模块名。",
+        ]
     else:
-        schema = ('{"modules":[{"id":"m1","name":"模块名","files":["相对项目根的路径"],'
-                  '"plan":"这个模块准备细化什么"}]}')
-        if pass_no == 1:
-            body = [
-                "先读一遍这个项目的结构和现有内容，然后把它拆成可以逐一细化的模块"
-                "（比如：渲染、界面、玩法、关卡、音效、资源等，具体看这个项目实际有什么）。",
-                "拆的标准：每个模块能独立开工、有明确的落地文件、细化时有具体可做的内容。"
-                "模块数量按项目规模定，别为了凑数硬拆。",
-            ]
-        else:
-            body = [
-                "这是你上一轮拆出的模块清单：",
-                json.dumps({"modules": prev_modules or []}, ensure_ascii=False),
-                "",
-                "再连着拆一轮：把每个模块拆得更准、更可执行，补上漏掉的模块，"
-                "合并重叠的，给每个模块写清楚具体细化什么。这是定稿前最后一轮拆解。",
-            ]
+        body = [
+            "这是你上一轮拆出的模块清单：",
+            json.dumps({"modules": prev_modules or []}, ensure_ascii=False),
+            "",
+            "再连着拆一轮：把每个模块拆得更准、更可执行，补上漏掉的模块，"
+            "合并重叠的，给每个模块写清楚具体细化什么。这是定稿前最后一轮拆解。",
+        ]
     tail = ["", "严格按下面 JSON 输出，不要多余的话（系统要读它来给你派活）：", schema, ""]
     return "\n".join(head + body + tail)
 
 
 def build_verify_plan_prompt(goal, project_path, modules, task_type=""):
     """规划第 3 轮：验证连着拆出的清单。骨架与拆轮一致，保住 KV 前缀缓存。"""
-    is_text = str(task_type).lower() == "text"
-    rule = ("确认每条线都能独立开工、有明确落点（设定文档/章节）、合起来能覆盖整本书。"
-            "按总目标里的【模块拆分】规矩检查，拆得不对的改掉、不够的补上、重叠的合并。"
-            "模块名必须是'人物线/伏笔簇/卷/设定块'这种，不能是游戏模块或引用标记。") if is_text else \
-           ("确认每个模块都能独立开工、有明确文件、合起来能覆盖总目标。"
-            "拆得不对的改掉、不够的补上、重叠的合并。这就是定稿，之后照它开工。")
-    schema = ('{"verdict":"ok或revise","modules":[{"id":"m1","name":"人物线或伏笔簇或卷",'
-              '"files":["涉及文件"],"plan":"细化方向"}]}') if is_text else \
-             ('{"verdict":"ok或revise","modules":[{"id":"m1","name":"模块名",'
+    rule = ("确认每个模块都能独立开工、有明确落点、合起来能覆盖总目标。"
+            "拆得不对的改掉、不够的补上、重叠的合并。模块名要反映项目实际内容，"
+            "不能是引用标记或占位符。这就是定稿，之后照它开工。")
+    schema = ('{"verdict":"ok或revise","modules":[{"id":"m1","name":"模块名",'
               '"files":["路径"],"plan":"细化方向"}]}')
     return "\n".join([
         "【持续模式 · 规划轮 第3轮】", "总目标：" + goal, "项目地址：" + project_path, "",
@@ -191,7 +173,9 @@ class Planner:
                 modules = got
                 self.log("  拆出 %d 个模块" % len(got))
         if not modules:
-            modules = [{"id": "m1", "name": (fallback_name or goal)[:40],
+            # 兜底模块名不能截 @展开后的 goal（前40字常是「===== 引用文件：…」标记块）
+            safe = (fallback_name or re.sub(r"=====.*?=====", "", goal, flags=re.S)).strip()
+            modules = [{"id": "m1", "name": (safe[:40] or "首轮开工"),
                         "files": [], "plan": goal, "status": "pending", "rounds": 0}]
             self.log("拆解没解析出模块清单，用兜底单模块继续（不卡死）")
         # 第三轮：验证拆解
@@ -225,11 +209,22 @@ if __name__ == "__main__":
     pl = Planner(ask=lambda p: next(it))
     mods = pl.plan("优化游戏", "G:/proj")
     assert len(mods) == 2 and mods[0]["name"] == "渲染", mods
-    # 文本任务规划：按人物线/伏笔簇/卷拆，不套游戏模块示例
+    # ★ 2026-12-22 主人定：规划 prompt 全通用、不分题材——不含任何题材模块示例
     pt = build_plan_prompt("写小说", "/novel", 1, task_type="text")
-    assert "人物线/伏笔簇/卷" in pt and "渲染" not in pt, pt
+    pc = build_plan_prompt("优化游戏", "/proj", 1, task_type="code")
+    for p in (pt, pc):
+        assert "人物线" not in p and "渲染光影" not in p and "伏笔簇" not in p, p
+        assert "从项目实际" in p and "不要套用任何预设" in p, p
+        assert "不要把引用标记" in p, p
     pv = build_verify_plan_prompt("写小说", "/novel", [], task_type="text")
-    assert "覆盖整本书" in pv, pv
+    assert "人物线" not in pv and "覆盖整本书" not in pv and "引用标记" in pv, pv
+    # ★ 压缩后目标召回错位：引用标记/整段提示词当模块名时必须过滤
+    junk = norm_modules({"modules": [
+        {"id": "m1", "name": "===== 引用文件：G:\\ai\\brief.md ====="},
+        {"id": "m2", "name": "人物线·主角"},
+        {"id": "m3", "name": "x" * 80},
+    ]})
+    assert junk and len(junk) == 1 and junk[0]["name"] == "人物线·主角", junk
     # 鲁棒 JSON 抠取：带 ```json 块 + 前后废话
     d = extract_json('好的，\n```json\n{"modules":[{"name":"测试"}]}\n```\n以上是。')
     assert d and d["modules"][0]["name"] == "测试"

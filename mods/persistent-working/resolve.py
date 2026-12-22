@@ -5,10 +5,11 @@
   ① 项目路径写死具体项目 → 从 goal 文本自动提取（支持 Windows 盘符与 POSIX 绝对路径）；
      提取不到就在 output_root 下按确定性命名新建项目目录（同一目标每次同一目录，续跑不失效）。
   ② @文件引用没解析 → 展开 @路径 为文件内容拼进 goal；不存在/读取失败明确标注，不静默吞掉。
-  ③ 监工不该对纯文本任务截图 → 监工是通用机制、按 task_type 特化验收维度
-     （文本查一致性/假落盘，代码看画面/构建），默认一律开，显式 watchdog=False 可关。
+  ③ 监工不该按任务类型开关 → 监工是通用机制、全题材同一套验收维度
+     （一致性/规范 + 落盘真实性，头号抓假落盘），默认一律开，显式 watchdog=False 可关。
 
 纯 stdlib、零私有路径、跨平台。显式传入 project_path / watchdog 时覆盖自动判断。
+task_type 仅保留状态展示兼容（2026-12-22 主人定：规划与监工 prompt 全通用、不分题材）。
 """
 import hashlib
 import os
@@ -98,7 +99,7 @@ def default_project_dir(goal, task_type="code", output_root=None, create_dir=Tru
 
 
 def detect_task_type(goal):
-    """判断任务类型，决定规划拆法与监工验收维度。返回 'text'（文本创作）或 'code'（代码/通用）。"""
+    """判断任务类型（仅状态展示/项目目录命名兼容，不影响规划与监工 prompt）。返回 'text' 或 'code'。"""
     s = str(goal or "").lower()
     text_hits = sum(1 for w in _TEXT_TASK_WORDS if w in s)
     code_hits = sum(1 for w in _CODE_TASK_WORDS if w in s)
@@ -116,8 +117,8 @@ def resolve_goal(goal, project_path=None, watchdog=None, output_root=None,
     路径只认 goal 原文里的明确指定；@引用文件里写的"建议目录"不算用户指定，避免跑偏。
     create_dir=False 时只算确定性目录、不落盘（控制层预检用，避免副作用）。
 
-    ★ 监工是通用机制、按任务特化（不是按类型开关）：文本任务更需要监工
-      （抓假落盘/OOC/伏笔漏收），验收维度由 task_type 决定；默认一律开。
+    ★ 监工是通用机制、全题材同一套验收维度（不是按类型开关）：抓假落盘为
+      头号任务，验收维度不随 task_type 切换；默认一律开。
     """
     raw = str(goal or "").strip()
     expanded = _expand_at_refs(raw)
@@ -150,7 +151,7 @@ def _selftest():
         rr = resolve_goal("@%s 开始写小说" % ref, output_root=td)
         assert "性格反噬" in rr["goal"], "@引用应展开成文件内容"
         assert rr["task_type"] == "text" and rr["watchdog"] is True, \
-            "文本任务也应开监工（按 task_type 特化验收维度，不关）"
+            "文本任务也应开监工（全通用验收维度，不关）"
         # ★ 引用文件里的"建议目录"不算用户指定 → 自动在 output 下建项目目录
         assert rr["project_auto"] is True, "没指定目录应自动建项目"
         assert rr["project_path"].replace("\\", "/").startswith(td.replace("\\", "/")), \

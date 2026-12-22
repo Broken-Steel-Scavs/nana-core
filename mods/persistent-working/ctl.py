@@ -376,7 +376,7 @@ def _selftest():
         r = ctl4._resolve_for(seen["goals"][-1])
         assert "性格反噬" in r["goal"], "控制层应正确解析 @引用（展开由挂载方 start_work 执行）"
         assert r["task_type"] == "text" and r["watchdog"] is True, \
-            "文本任务也应开监工（按 task_type 特化验收维度）"
+            "文本任务也应开监工（全通用验收维度）"
         rp = seen["paths"][0]
         assert rp[0] == "resume" and "性格反噬" not in str(rp[1]), "续跑应按本次目标解析，不读引用内建议目录"
         assert seen["paths"][1] == rp[1] == r["project_path"], "启动应透传同一解析出的 project_path"

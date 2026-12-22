@@ -3,7 +3,7 @@ r"""持续工作引擎 —— 规划定稿后，逐模块循环深耕，一直�
 
 从 persistent_engine_v2.py 移植的核心（主人 2026-12-20 定方向）：
   * 一句话目标 → 规划拆分 → 逐模块调度。
-  * 每轮只做一处：挑一个点做深做实，做真实可见的改动 + build + 写 OPTIMIZE-LOG。
+  * 每轮只做一处：挑一个点做深做实，落盘真实可见的进展（不预设题材与具体文件名）。
   * 模型只报 READY（本模块这一处做完）/ MORE（还有料）；
     ★ READY 只切下一个模块，绝不结束全局 —— 停止权只在 stop.flag / 预算 / 轮次上限。
   * 单卡：工作脑串行深耕。
@@ -69,7 +69,7 @@ def load_resume_state(state_path, modules_path, project_path=""):
     cur_id = str(mods.get("current_module") or (st or {}).get("current_module")
                  or modules[0].get("id") or "")
     # 重建 module_history：从 history 按模块分组（history item 优先用显式 module 字段，
-    # 否则归到当前模块）。工作脑真正锚点是 OPTIMIZE-LOG.md，这里只做 prompt 上下文。
+    # 否则归到当前模块）。工作脑真正锚点是总目标指定的进度日志，这里只做 prompt 上下文。
     mh = {str(m.get("id")): [] for m in modules}
     for h in history:
         mid = str(h.get("module") or h.get("module_id") or cur_id)
@@ -102,8 +102,28 @@ def parse_round(reply, round_no):
             "progress": progress, "next": next_step, "excerpt": text[-400:]}
 
 
-def build_work_prompt(goal, project_path, module, module_history, round_no, watchdog_fb=""):
-    """工作轮：只说当前模块本轮做一处，不让她判断整个任务。"""
+def _no_progress(history, lookback=2):
+    """连续两轮进度摘要雷同/包含 → 判原地打转，触发通用换路指令。"""
+    if len(history) < lookback:
+        return False
+    recent = [str(h.get("progress") or "").strip() for h in history[-lookback:]]
+    if not all(recent):
+        return False
+    a, b = recent[-1], recent[-2]
+    if a == b:
+        return True
+    short, long = (a, b) if len(a) <= len(b) else (b, a)
+    return len(short) >= 8 and short in long
+
+
+def build_work_prompt(goal, project_path, module, module_history, round_no,
+                      watchdog_fb="", stuck=False):
+    """工作轮：只说当前模块本轮做一处，不让她判断整个任务。
+
+    ★ 2026-12-22 主人定：纪律全套通用、不分题材——不写 tsc/build/渲染（游戏），
+    也不写 STORY-BIBLE/OUTLINE/人名（小说）。题材细节都在总目标里，由模型自己领会。
+    stuck=True 时注入 V1 那套"换一条完全不同的路"纠正指令（连续雷同/原地打转）。
+    """
     parts = ["【持续模式 · 第 %d 轮 · 当前模块：%s】" % (round_no, module["name"]),
              "总目标：" + goal, "项目地址：" + project_path]
     if module.get("files"):
@@ -116,13 +136,24 @@ def build_work_prompt(goal, project_path, module, module_history, round_no, watc
         for p in module_history[-4:]:
             parts.append("  第%s轮：%s" % (p["round"], p["progress"]))
     parts.extend([
-        "", "本轮就做一处：在这个模块里挑一个点做深、做实，做一处真实可见的改动。"
-        "别贪多，一次做透一处比铺十处半吊子强。", "",
-        "本轮纪律：",
-        "- 改动要真的落到文件上，有真实的渲染/逻辑调用点，不是只在日志里写'已接入'；",
-        "- 改完跑一次 build 确认没写坏；",
-        "- 把这一处写进项目的 OPTIMIZE-LOG.md，它是你跨轮续跑的记忆锚点。", "",
+        "", "本轮就做一处：在这个模块里挑一个点做深、做实，做出一处真实可见的进展。"
+        "别贪多，一次做透一处比铺十处半吊子强；也别在同一处原地绕圈。", "",
+        "本轮纪律（务必照做）：",
+        "- 少读多写：目标文件读一两处找到切入点就动手，别反复 grep/read 找完美位置——",
+        "  找不到就挑一个明确的点直接改，改完看效果再定下一处。读超过一屏还没动手就是空转；",
+        "- 改动要真的落到文件上，有真实的内容/调用点，不是只在进度日志里写'已完成'；",
+        "- 落盘为真：进度日志只记真做了的——报了完成但文件不存在/内容没写，是头号禁忌；",
+        "- 一致性：同一个东西前后叫法、设定、位置要自洽，别写一句造一个、前后矛盾；",
+        "- 改完做一次这个项目该做的自检（按项目实际情况），确认没写坏；",
+        "- 把这一处写进项目的进度日志（总目标里指定的那份文件），它是你跨轮续跑的记忆锚点。", "",
     ])
+    if stuck:
+        parts.extend([
+            "⚠ 系统检测到你连续几轮没有实质进展（进度摘要雷同/原地打转）。",
+            "★ 立刻换一条完全不同的路：换工具、换角度、换切入点，"
+            "或按总目标里定的推进方向跳到下一个节点，先做出一个和最近几轮明显不同的"
+            "可见进展，别再重复同样的话和动作。", "",
+        ])
     if watchdog_fb:
         parts.append("★ " + watchdog_fb + "")
         parts.append("")
@@ -261,7 +292,10 @@ class PersistentEngine:
                     self.log("第 %d 轮：模块[%s]%s" % (
                         round_no, module["name"], "（带监工反馈）" if wd_fb else ""))
 
-                prompt = build_work_prompt(goal, project_path, module, mh, round_no, wd_fb)
+                # 全局进度或本模块进度任一雷同 → 判原地打转，注入换路指令
+                stuck = _no_progress(history) or _no_progress(mh)
+                prompt = build_work_prompt(goal, project_path, module, mh, round_no,
+                                           wd_fb, stuck=stuck)
                 # 运行中实时注入：主人对话里说的话一次性进下一轮 prompt（收敛/换方向）
                 if self.inject_path and os.path.exists(self.inject_path):
                     try:
@@ -350,6 +384,14 @@ if __name__ == "__main__":
         # DONE 降级为 READY
         p = parse_round("STATUS: DONE\nPROGRESS: 自判完成", 9)
         assert p["status"] == TAG_READY, "模型写 DONE 必须降级为 READY"
+        # ★ 2026-12-22 主人定：工作轮纪律全通用、不分题材 + stuck 换路注入
+        wp = build_work_prompt("写小说", "/novel", {"name": "卷一"}, [], 1)
+        assert "OPTIMIZE-LOG" not in wp and "npx tsc" not in wp and "STORY-BIBLE" not in wp, wp
+        assert "落盘为真" in wp and "少读多写" in wp and "一致性" in wp, wp
+        assert "换一条完全不同的路" not in wp
+        assert "换一条完全不同的路" in build_work_prompt(
+            "写小说", "/novel", {"name": "卷一"}, [], 2, stuck=True)
+        assert _no_progress([{"progress": "改了 a"}, {"progress": "改了 a"}]) is True
 
         # ---- 续跑：读回 state.json，从已有轮次/模块继续 ----
         sp = os.path.join(td, "s.json")

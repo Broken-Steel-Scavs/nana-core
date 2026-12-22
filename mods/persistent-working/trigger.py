@@ -217,6 +217,12 @@ def detect(text):
     s = (text or "").strip()
     if not s:
         return (None, "")
+    # ★ 2026-12-22 修触发误判：引擎自己发的工作/规划/监工 prompt 带
+    #   「【持续模式 · 第N轮 …】/【持续模式 · 规划轮 …】」标记，其中若出现
+    #   「【持续模式任务…】」行会被当成用户新任务触发 → 每轮弹审计询问、拦截
+    #   模型回复 → 引擎解析不出 JSON 空转。带此标记的请求一律放行，不参与触发。
+    if "持续模式 ·" in s:
+        return (None, "")
     lines = _candidate_lines(s)
     if not lines:
         return (None, "")
@@ -260,9 +266,9 @@ def detect(text):
 def confirm_message(kind, goal, res):
     """造一条确认消息（纯文本，直接显示）。"""
     if kind == "stop":
-        return "好嘞，收到停止信号啦～这一轮做完我就停，进度都攒在 OPTIMIZE-LOG 里了。"
+        return "好嘞，收到停止信号啦～这一轮做完我就停，进度都攒在项目的进度日志里了。"
     if kind == "converge":
-        return ("收到收到！我马上收尾～手下这几个改动做完就打包，把进度整理进 OPTIMIZE-LOG，"
+        return ("收到收到！我马上收尾～手下这几个改动做完就打包，把进度整理进项目的进度日志，"
                 "然后停下来等你。最多这一小会儿，别急哦～")
     if kind == "inject":
         return "收到你的话啦，我已经塞进后台那位的下一次思考里——她马上就会看到并照着调整～"
@@ -310,6 +316,10 @@ def _selftest():
         ("<system-reminder>规则…</system-reminder>\n\n持续进度", (None, "")),
         ("<user_info>主人</user_info>持续任务：优化美术", ("start", "优化美术")),
         ("【持续模式任务 · 优化游戏】\n细节…", ("start", "【持续模式任务 · 优化游戏】\n细节…")),
+        # ★ 引擎内部 prompt 带「持续模式 ·」标记，即便含【持续模式任务…】也不触发
+        ("【持续模式 · 第 27 轮 · 当前模块：===== 引用文件 =====】\n总目标：\n"
+         "【持续模式任务 · 长篇小说创作】\n细节…", (None, "")),
+        ("【持续模式 · 规划轮 第1/2 轮】\n总目标：写小说", (None, "")),
         ("持续收敛", ("converge", "")),
         ("持续指令：换个方向", ("inject", "换个方向")),
     ]
