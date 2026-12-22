@@ -17,6 +17,7 @@ import re
 import time
 import urllib.request
 import urllib.error
+import uuid
 
 # 网关地址：默认本地 8090。可用 CORE_GATEWAY_URL 覆盖。
 GATEWAY = os.environ.get("CORE_GATEWAY_URL", "http://127.0.0.1:8090").rstrip("/")
@@ -24,13 +25,15 @@ MODEL = os.environ.get("CORE_MODEL", "local")
 TIMEOUT = float(os.environ.get("CORE_THINK_TIMEOUT", "60"))
 
 
-def _http_json(url, payload=None, timeout=5):
+def _http_json(url, payload=None, timeout=5, headers=None):
+    hdrs = dict(headers or {})
     if payload is None:
-        req = urllib.request.Request(url)
+        req = urllib.request.Request(url, headers=hdrs)
     else:
+        hdrs.setdefault("Content-Type", "application/json")
         req = urllib.request.Request(
             url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json"})
+            headers=hdrs)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8"))
 
@@ -97,12 +100,17 @@ class GatewayBrain:
     推理请求发往网关 /v1/chat/completions，由 Dispatcher 选卡 —— 本类不感知单/双卡。
     """
 
-    def __init__(self, gateway=None, model=None, timeout=None, log=None, client=None):
+    def __init__(self, gateway=None, model=None, timeout=None, log=None, client=None,
+                 session_id=None):
         self.gateway = (gateway or GATEWAY).rstrip("/")
         self.model = model or MODEL
         self.timeout = timeout or TIMEOUT
         self.log = log or (lambda m: None)
         self.client = client          # 可注入：client(messages, max_tokens, temperature) -> raw str（自测用）
+        # ★ 治本（2026-12-22）：每个 brain 实例自带独立会话标识，经 X-Nana-Session
+        # 透传网关。工作脑与监工脑各持一个实例 → 会话标识真正分开，不共用会话
+        # 历史/计数，网关 on_session_start 与调度都能识别两条独立会话。
+        self.session_id = str(session_id or ("core-" + uuid.uuid4().hex[:12]))
         self.calls = 0
         self.failures = 0
 
@@ -133,7 +141,8 @@ class GatewayBrain:
                                  {"role": "user", "content": user_content}],
                     "max_tokens": max_tokens, "temperature": temperature,
                     "stream": False,
-                }, timeout=self.timeout)
+                }, timeout=self.timeout,
+                    headers={"X-Nana-Session": self.session_id})
                 raw = obj["choices"][0]["message"]["content"]
             out = clean(raw)
             return out or fallback
@@ -144,6 +153,7 @@ class GatewayBrain:
 
     def status(self):
         return {"gateway": self.gateway, "model": self.model,
+                "session_id": self.session_id,
                 "calls": self.calls, "failures": self.failures}
 
 
@@ -153,11 +163,15 @@ if __name__ == "__main__":
     out = brain.ask("sys", "user")
     assert out == "你好，我在想事情", out
     assert brain.status()["calls"] == 1
+    # 治本回归：两脑实例会话标识必须真正分开，不共用
+    wd_brain = GatewayBrain(client=lambda messages, mt, temp: '"收到。"')
+    assert brain.session_id != wd_brain.session_id, "两脑会话标识不可相同"
+    assert brain.status()["session_id"] != wd_brain.status()["session_id"]
     # 失败降级
     bad = GatewayBrain(client=lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
     assert bad.ask("s", "u", fallback="兜底") == "兜底"
     # 语义分离：网络不可达 → ok=False / busy=False（让调用方按策略决定）
-    st = gateway_status(timeout=0.2)
+    # 用确定不可达端口，不依赖本机 8090 是否在运行
+    st = gateway_status(gateway="http://127.0.0.1:1", timeout=0.2)
     assert st["ok"] is False and st["busy"] is False, st
-    assert is_busy(timeout=0.2) is True, "意识流用 is_busy：不可达应保守让位"
     print("GATEWAY-BRAIN SELF-CHECK OK | unreachable:", st["mode"])

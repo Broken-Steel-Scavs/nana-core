@@ -124,7 +124,7 @@ nana-core/
 
 ## MOD 接口契约
 
-骨架通过钩子总线与 MOD 交互，MOD 之间不直接 import，依赖由骨架中转。钩子（`on_request`/`on_first_token`/`on_response`/`mood_tick`/`on_tool_call`/`on_tool_result`/`on_session_start`）负责"按序改写/通知"；服务总线（`register_service` / `bus_recall` / `bus_call`）负责"能力提供与查询"——记忆 MOD 提供 `recall`/`snapshot`，人格 MOD 经骨架读取。持续工作 MOD 是独立服务型，不挂钩子、不读 `recall`。骨架还内置 `system_prompt_split`（把 `[[DYNAMIC]]` 动态段从 system 移到 user 尾，保前缀缓存）与 `/v1/thinking` SSE 事件（前端按 `X-Nana-Req-Id` 订阅动画），均可用环境变量关闭。详见 `docs/MOD-接口契约.md`。
+骨架通过钩子总线与 MOD 交互，MOD 之间不直接 import，依赖由骨架中转。钩子（`on_request`/`on_first_token`/`on_response`/`mood_tick`/`on_tool_call`/`on_tool_result`/`on_session_start`）负责"按序改写/通知"；服务总线（`register_service` / `bus_recall` / `bus_call`）负责"能力提供与查询"——记忆 MOD 提供 `recall`/`snapshot`，人格 MOD 经骨架读取。持续工作 MOD 是独立服务型，不挂钩子、不读 `recall`。骨架还内置 `system_prompt_split`（把 `[[DYNAMIC]]` 动态段从 system 移到 user 尾，保前缀缓存）与 `/v1/thinking` SSE 事件（前端按 `X-Nana-Req-Id` 订阅动画），均可用环境变量关闭；`X-Nana-Session` 让客户端携带独立会话标识，网关 `on_session_start` 据此识别真正分开的会话（下划线内部字段不转发上游模型）。详见 `docs/MOD-接口契约.md`。
 
 ### 已实现 MOD
 
@@ -134,7 +134,7 @@ nana-core/
 - **记忆 MOD**（`mods/memory/`）：L0 常驻（进 system 静态前缀）+ L1 话题召回（进 user 动态尾）+ L2 归档；SQLite + bigram 倒排 + BM25，零真实数据。作为 `recall` 服务 provider，人格 MOD 经骨架 `bus_recall()` 中转读取，互不 import。`snapshot` 服务供自我内核读全量。详见 `mods/memory/README.md`。
 - **桌面组件 MOD**（`mods/desktop-panel/`）：只绑 127.0.0.1 + token 鉴权的本地控制端点，动作派发回调（GUI 应用自行投递到 UI 线程），分离式进程启动器（绕开会话 job object 被杀）。纯框架，不含任何 UI 皮肤/真实按钮。详见 `mods/desktop-panel/README.md`。
 - **整合 MOD**（`mods/world-tools-cloud/`）：四个独立工具整合——世界种子供料（离线好奇库 + 可选联网过滤）、工具分级闸门（按描述标记识别重型工具、按需裁剪、fail-safe）+ 行为审计、本地优先摘要路由（云端可选回退、绝不崩压缩）、协议无关 TCP 中继（HTTP/SSE/WS 透传）。详见 `mods/world-tools-cloud/README.md`。
-- **持续工作 MOD**（`mods/persistent-working/`）：一句话目标 → 连拆 2 轮 + 第 3 轮校验出模块清单 → 逐模块循环深耕（每轮做一处、报 READY/MORE，READY 只切模块、绝不全局结束）；停止权只在 `stop()`/预算/轮次上限。**单卡**工作脑串行、不挂监工；**双卡**工作脑 + 独立监工脑两会话分卡、目检结论回灌。监工大更新：**三轮规划出验收清单**（一致性/规范 + 落盘真实性）、**按清单逐项目检只报失败项**、**web 截图 / 非 web 构建双证据**（含代码/文件/目录证据，绝不假装看图）、**有限超时不静默卡死**。**续跑**：检测到匹配的历史方案时问一句 Y/N，回 Y 跳过规划、接着上次进度和模块干（省十几分钟、方案不漂移）；只读检测，路径不匹配即退回全新规划。**通用目标解析**：goal 里的 `@绝对路径` 自动展开为文件内容，项目路径从目标自动提取（未指定时在 `output_root` 下确定性新建，同一目标续跑不漂移）；**全通用、不分题材**——双卡下默认一律挂监工，规划与验收 prompt 不按小说/游戏分特化，头号抓假落盘；每轮硬注入总目标并过滤引用标记垃圾模块、触发层排除引擎内部 prompt，修复压缩后目标召回错位导致的空转；单卡无审计与双卡审计两条路径在控制层统一预解析并透传项目路径，续跑按本次目标的项目路径查、不沿用上次任务路径。全部推理经网关，不直连后端。详见 `mods/persistent-working/README.md`。
+- **持续工作 MOD**（`mods/persistent-working/`）：一句话目标 → 连拆 2 轮 + 第 3 轮校验出模块清单 → 逐模块循环深耕（每轮做一处、报 READY/MORE，READY 只切模块、绝不全局结束）；停止权只在 `stop()`/预算/轮次上限。**单卡**工作脑串行、不挂监工；**双卡**工作脑 + 独立监工脑两会话分卡、目检结论回灌（两脑各持独立 `GatewayBrain` 实例与 `session_id`，经 `X-Nana-Session` 透传网关，会话标识真正分开、不共用历史/计数）。监工大更新：**三轮规划出验收清单**（一致性/规范 + 落盘真实性）、**按清单逐项目检只报失败项**、**web 截图 / 非 web 构建双证据**（含代码/文件/目录证据，绝不假装看图）、**有限超时不静默卡死**。**续跑**：检测到匹配的历史方案时问一句 Y/N，回 Y 跳过规划、接着上次进度和模块干（省十几分钟、方案不漂移）；只读检测，路径不匹配即退回全新规划。**通用目标解析**：goal 里的 `@绝对路径` 自动展开为文件内容，项目路径从目标自动提取（未指定时在 `output_root` 下确定性新建，同一目标续跑不漂移）；**全通用、不分题材**——双卡下默认一律挂监工，规划与验收 prompt 不按小说/游戏分特化，头号抓假落盘；每轮硬注入总目标并过滤引用标记垃圾模块、触发层排除引擎内部 prompt，修复压缩后目标召回错位导致的空转；单卡无审计与双卡审计两条路径在控制层统一预解析并透传项目路径，续跑按本次目标的项目路径查、不沿用上次任务路径。全部推理经网关，不直连后端。详见 `mods/persistent-working/README.md`。
 - **自主意识流 MOD**（`mods/autonomous-mind/`）：后台浅层思考 THINK→SPEAK，空闲才跑、忙则让位；念头缓冲（TTL+容量）、OU 内源漂移、经网关注入。与持续工作是两个独立 MOD（前者自言自语，后者拆模块干活）。推理经网关一个地址，单/双卡由骨架调度。详见 `mods/autonomous-mind/README.md`。
 - **纯 CPU MOD**（`mods/cpu-only/`）：**没有显卡也能跑**。服务型 MOD，不挂钩子、不推理——只探测 CPU/内存/指令集，生成纯 CPU 启动方案（含 `-ngl 0` 命令与 `CORE_BACKENDS`），对 35B/MoE 给出降级建议，速度估算明确标注非实测。7 个 AI 工具。详见 `mods/cpu-only/README.md`。
 

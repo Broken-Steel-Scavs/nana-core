@@ -37,7 +37,9 @@ stop       只在 stop() / 预算 / 轮次上限触发
 | 模式 | 网关 /health | 行为 |
 |---|---|---|
 | 单卡 | `mode=single`，闸门关 | 工作脑串行深耕；**不挂监工**（两脑挤一张卡抢带宽） |
-| 双卡 | `mode=dual`，闸门开 | 工作脑 + 监工脑两条独立会话；不同 user 文本序列 → 不同会话指纹 → 网关空闲调度分到两张卡，KV 缓存各自独立 |
+| 双卡 | `mode=dual`，闸门开 | 工作脑 + 监工脑两条**真正分开的会话**：各持独立 `GatewayBrain` 实例与独立 `session_id`（经 `X-Nana-Session` 透传网关），不共用会话历史/计数；不同 user 文本序列 → 不同会话指纹 → 网关空闲调度分到两张卡，KV 缓存各自独立 |
+
+> 治本说明（2026-12-22）：G 盘实战里两脑虽各起独立 DSH 进程，但 `session/new` 的 cwd 都指向 `project_path`，DSH 按 cwd 编码会话目录导致两脑读写同一份历史互相覆盖；给监工专属 cwd 后会话标识才真正分开。骨架这边对应做法是每个 brain 实例自带独立 `session_id`，由网关 `on_session_start` 与调度识别两条会话，不靠 prompt 文本碰巧区分。
 
 监工脑每 N 个工作轮目检一次，把"看得见/看不见 + 问题 + 下轮指令"压成一行回灌工作脑下一轮 prompt。监工 `inspect` 回调由挂载方注入（接浏览器截图等工具），框架本身不绑具体浏览器实现。
 
@@ -140,7 +142,7 @@ stop       只在 stop() / 预算 / 轮次上限触发
 
 | 文件 | 职责 |
 |---|---|
-| `gateway_brain.py` | 网关推理客户端 + 单/双卡感知（`/health` 的 mode/gate/active/depth） |
+| `gateway_brain.py` | 网关推理客户端 + 单/双卡感知（`/health` 的 mode/gate/active/depth）+ 每实例独立 `session_id`（`X-Nana-Session`） |
 | `planner.py` | 规划驱动：连拆 2 轮 + 第 3 轮校验 → 模块清单；全通用 prompt；垃圾模块名（引用标记/超长）过滤；鲁棒 JSON 抠取 |
 | `engine.py` | 逐模块深耕主循环：READY/MORE、每轮硬注入总目标、通用纪律、原地打转变路、护栏、状态落盘、监工回灌；`load_resume_state()` 只读恢复历史进度 |
 | `watchdog.py` | 双卡监工：三轮规划出验收清单（一致性/规范 + 落盘真实性）+ 清单模式只报失败项 + 双证据判决解析 + 抓假落盘 + 回灌 + 有限超时 |
@@ -202,3 +204,5 @@ pt.start_work("把游戏渲染优化到 60fps", project_path="G:/my-game",
 监工大更新（三轮验收清单/只报失败项/双证据/通用截图/有限超时）提炼自 `persistent_engine_v2.py`、`wd_shot.py`、`wd_shot_mcp.py`（2026-12-21 傍晚实战迭代）。原版挂 ACP 会话 + 全量 browser MCP，多会话并发会卡死；这里保留能力、去掉 ACP/MCP 绑定与私有路径/角色数据，改为 inspect/plan 回调注入 + 纯 stdlib 证据采集，任何挂载方都能用。
 
 通用目标解析（@引用展开 / 路径自动提取与确定性新建 / 任务类型判定）提炼自 `persistent_ctl.py` 的 `resolve_goal`（2026-12-22 根治三个写死病灶）；这里去掉了私有 output 目录默认值，改为可配置的 `output_root` 并补上 POSIX 路径与引用大小保护。同日全通用 prompt 与压缩后目标召回/触发误判修复同步自 `persistent_engine_v2.py`、`persistent_ctl.py` 与 8090 网关触发块，去掉私有脚本与 ACP/MCP 绑定。
+
+两脑会话标识彻底分开（2026-12-22 治本）同步自 `persistent_engine_v2.py` 的 `WD_SESSION_CWD` 修复：G 盘给监工独立 cwd 让 DSH 分配独立会话，骨架这边落地为两脑独立 brain 实例 + 独立 `session_id` + `X-Nana-Session` 网关头，`on_session_start` 按会话标识触发。

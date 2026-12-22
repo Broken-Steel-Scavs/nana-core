@@ -372,10 +372,16 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         # 请求 ID：前端动画按它订阅 /v1/thinking；新会话触发 on_session_start。
+        # 会话标识（2026-12-22 治本）：X-Nana-Session 让两脑/多客户端携带真正独立的
+        # session key，缺省仍用 req_id 兼容老前端。下划线内部字段不转发上游模型。
         req_id = self.headers.get("X-Nana-Req-Id", "").strip()
+        session_id = self.headers.get("X-Nana-Session", "").strip()
         if req_id:
             payload["_req_id"] = req_id
-            run_hook("on_session_start", req_id, payload)
+        if session_id:
+            payload["_session_id"] = session_id
+        if req_id or session_id:
+            run_hook("on_session_start", session_id or req_id, payload)
 
         # 钩子：on_request（MOD 可改写 messages / 注入上下文）
         payload = run_hook("on_request", payload) or payload

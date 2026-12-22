@@ -14,7 +14,8 @@ r"""持续工作 MOD 入口 —— 一句话目标，自动拆模块，逐模块
 单卡 / 双卡：
   * 全部推理经网关一个地址（GatewayBrain），调度在骨架 Dispatcher。
   * 启动时读 /health 的 mode：single → 不挂监工；dual/multi → 挂监工。
-  * 两脑不同会话指纹 → 网关空闲调度分到两张卡，KV 缓存独立。
+  * 两脑各持独立 GatewayBrain 实例 + 独立 session_id（X-Nana-Session 透传网关）
+    → 会话标识真正分开、不同会话指纹，网关空闲调度分到两张卡，KV 缓存独立。
 
 模块间不互相 import：本 MOD 是独立服务，通过 gateway 与骨架交互。
 
@@ -28,6 +29,7 @@ import json
 import os
 import threading
 import time
+import uuid
 
 from gateway_brain import GatewayBrain, gateway_status
 from planner import Planner
@@ -54,7 +56,15 @@ class PersistentThinkingMod:
         self.output_root = (output_root or os.environ.get("PERSISTENT_WORK_OUTPUT")
                             or os.path.join(os.getcwd(), "output"))
         self.gateway = gateway
-        self.brain = GatewayBrain(gateway=gateway, log=self.log)
+        # ★ 治本（2026-12-22）：两脑会话标识真正分开——工作脑与监工脑各持独立
+        # GatewayBrain 实例 + 独立 session_id（经 X-Nana-Session 透传网关），
+        # 不共用会话历史/计数，网关调度与 on_session_start 都能识别两条独立会话。
+        self._run_tag = uuid.uuid4().hex[:8]
+        self.brain = GatewayBrain(gateway=gateway, log=self.log,
+                                  session_id="persistent-work-" + self._run_tag)
+        self.watchdog_brain = GatewayBrain(gateway=gateway, log=self.log,
+                                           session_id="persistent-watchdog-" + self._run_tag)
+        assert self.brain.session_id != self.watchdog_brain.session_id
         self.ask_fn = ask_fn                 # 自测注入（规划+工作共用的 ask）
         self.inspect_fn = inspect_fn         # 自测/挂载方注入的监工 inspect
         self.plan_fn = plan_fn               # 自测/挂载方注入的监工三轮规划 ask
@@ -165,7 +175,7 @@ class PersistentThinkingMod:
             if wd_on:
                 wd = Watchdog(
                     goal, project_path, inspect=self.inspect_fn, plan_fn=self.plan_fn,
-                    brain=self.brain, log=self.log,
+                    brain=self.watchdog_brain, log=self.log,
                     result_path=os.path.join(self.state_dir, "watchdog.json"),
                     modules_path=os.path.join(self.state_dir, "watchdog_modules.json"),
                     verify_mode=self.verify_mode, replan=self.watchdog_replan,
@@ -338,7 +348,7 @@ class PersistentThinkingMod:
             verify_mode=mode, checklist=checklist, task_type=task_type)
         if evidence_text:
             prompt += "\n【本轮证据（代码/文件/目录/构建输出，请据此逐项验收）】\n" + evidence_text + "\n"
-        reply = self.brain.ask(
+        reply = self.watchdog_brain.ask(
             "你是独立监工，只凭证据验收画面/文件/构建，头号抓假落盘，不要修改源码。严格输出判决四行。",
             prompt, max_tokens=256, temperature=0.3, fallback="", image_b64=b64)
         wd = parse_watchdog(reply, 0)
@@ -517,6 +527,12 @@ def _selfcheck():
             assert pt5.engine.watchdog and pt5.engine.watchdog.task_type == "text", \
                 "文本任务双卡下应挂监工（状态字段保留 task_type）"
             assert seen_text_wd["called"], "监工应执行全通用验收（抓假落盘）"
+            # ★ 治本回归：两脑独立实例 + 独立会话标识，绝不共用会话
+            assert pt5.brain is not pt5.watchdog_brain, "两脑须各自独立 brain 实例"
+            assert pt5.brain.session_id != pt5.watchdog_brain.session_id, \
+                "两脑会话标识必须真正分开"
+            assert pt5.engine.watchdog.brain is pt5.watchdog_brain, \
+                "监工应使用独立会话 brain，不共用工作脑"
 
         # ---- 续跑：全新跑落盘后，resume_info 应检出，再续跑轮次接续 ----
         with tempfile.TemporaryDirectory() as td2:
