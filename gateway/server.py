@@ -57,8 +57,8 @@ try:
 except Exception:
     BACKENDS = [{"name": "b0", "url": "http://127.0.0.1:8080/v1"}]
 
-# AMD Vulkan 自动禁视觉（见 gateway/hw_probe.py）：识别到 AMD 后端就标 vision=False，
-# 带图请求由 Dispatcher.pick() 自动路由到有视觉能力的后端；显式 vision 字段优先。
+# 视觉能力标注（见 gateway/hw_probe.py）：AMD Vulkan 自动禁视觉；CORE_VISION_OFF=1
+# 则全部后端关视觉（云端视觉接管，本地不加载 mmproj）。显式 vision 字段默认优先。
 hw_probe.annotate_backends(BACKENDS)
 DISPATCHER = Dispatcher(BACKENDS)
 GATE = PrefillGate(high_name=BACKENDS[0]["name"], enabled=GATE_ENABLED) if len(BACKENDS) > 1 else None

@@ -291,17 +291,19 @@ def startup_hint(gpus):
             "在 CORE_BACKENDS 里填两个后端，网关首 token 闸门自动启用 = 双会话真并发。",
             "★ 不要用一个启动器管两张卡：那种'先停掉全部 llama-server 再只启一个'的方式"
             "会把副卡一起杀掉，永远只剩单卡。两卡必须分别用各自的脚本启动。",
-            "★ 检测只看硬件，别看当前端口是否在跑：曾有个漏了 -dev Vulkan1 的进程占着 8082，"
-            "看着像双卡其实压在主卡上。判定以本体检的 gpu_mode 为准。",
+            "★ 检测只看硬件，别看当前端口是否在跑：曾有个漏了 -dev 的进程占着 8082，"
+            "看着像双卡其实压在主卡上。判定以本体检的 gpu_mode 为准，"
+            "Vulkan 序号会漂移，启动前用 --list-devices 按型号动态解析再传 -dev。",
         ]
         lines.append(env_hint)
         if amd:
-            lines.append("副卡是 AMD/Radeon：走 Vulkan 后端，启动参数必须带 -dev Vulkan1；"
-                         "显存紧时 KV 用 q4_0、MoE cache 降到 1024、视觉投影留显存。")
-            lines.append("★ 启动脚本若用 Windows PowerShell 5.1 且含中文注释：文件必须存成 UTF-8 with BOM。"
-                         "无 BOM 时 PS5.1 按 GBK 解码，中文注释乱码会吞掉紧邻的 '-dev','Vulkan1' 参数行，"
+            lines.append("副卡是 AMD/Radeon：走 Vulkan 后端，KV 用 q4_0、不加载 --mmproj；"
+                         "显存余量优先给 MoE 热专家缓存与长上下文 KV。"
+                         "视觉可交给网关注入云端视觉模型的文字描述，本地卡零视觉显存占用。")
+            lines.append("★ 启动脚本若用 Windows PowerShell 5.1：保持纯 ASCII 注释（或 UTF-8 with BOM）。"
+                         "无 BOM 的 UTF-8 中文注释会被 PS5.1 按 GBK 解码，乱码会吞掉紧邻的 '-dev' 参数行，"
                          "结果进程看着起来了却没绑副卡（默认落回 CUDA0 主卡）。"
-                         "排查法：看 Event 4104 脚本块日志有无乱码，或 WMI 实抓命令行确认 -dev Vulkan1 在不在。")
+                         "排查法：看 Event 4104 脚本块日志有无乱码，或 WMI 实抓命令行确认 -dev 在不在。")
         return lines
     if mode == "single":
         return ["检测到一张独立显卡：起一个 llama-server 绑 8080，CORE_BACKENDS 填一个后端即可，"

@@ -34,8 +34,8 @@ Almost every multi-instance serving stack out there assumes **high-end hardware*
 
 | Part | Model | VRAM / Capacity | Backend |
 |---|---|---|---|
-| Primary | NVIDIA RTX 2080 Super | 8GB | CUDA (b13368) |
-| Secondary | AMD RX 590 | 8GB | Vulkan (b13368) |
+| Primary | NVIDIA RTX 2080 Super | 8GB | CUDA (b13597) |
+| Secondary | AMD RX 590 | 8GB | Vulkan (b13597) |
 | RAM | System memory | 32GB | expert offload / mmap |
 | Model | Qwen4-35B-A3B | 35B total / 3B active | MoE + MTP draft=2 |
 
@@ -44,7 +44,7 @@ One process per card, two backends, one unified gateway entry point. Real-world 
 - **~60 tok/s average** (steady-state decode with hot cache; MTP draft=2 + full expert-cache hits)
 - Two sessions land on separate cards, truly parallel, zero OOM, zero timeouts
 - First token enters steady decode; the gate serializes the bandwidth-heavy phase so the two cards don't fight
-- **AMD secondary auto-disables vision**: llama.cpp disables host buffer import on AMD Vulkan, so the 858 MB mmproj projector fragments contiguous VRAM and causes OOM on long contexts. AMD backends skip `--mmproj` automatically, and the gateway routes image requests to the NVIDIA/CUDA backend
+- **No local `--mmproj` on either card; vision goes to the cloud**: llama.cpp disables host buffer import on AMD Vulkan, so the 858 MB mmproj projector fragments contiguous VRAM and causes OOM on long contexts. Since 2026-12-24 both cards skip `--mmproj` and the gateway injects a text description from a free cloud vision model into the last user turn — saving ~1.7 GB VRAM total and keeping image tokens out of the 65K context (`CORE_VISION_OFF=1` forces all backends vision-off)
 
 > Full war story, memory accounting and source-level evidence: `docs/双卡并发-使用说明.md` (Chinese).
 
@@ -60,7 +60,7 @@ The flagship is **Qwen4-35B-A3B-UD-IQ3_XXS** (`qwen4_moe`, 35B total / 3B active
 | Vision | Qwen3-VL-8B-Instruct-Q4_K_M | 4.7GB + 1.1GB | multimodal, needs mmproj |
 | Voice / fast thinking | Qwen3-1.7B-Q8_0 | 1.8GB | tiny and fast, text only |
 
-Cloud optional: Zhipu GLM-4-Flash (free) for the emotion brain, DeepSeek online for the logic brain — this repo contains no keys. Full flags, download sources and gotchas: `docs/推荐模型.md` (Chinese).
+Cloud optional: Zhipu GLM-4-Flash (free) for the emotion brain, GLM-4V-Flash (free) for vision, DeepSeek online for the logic brain — this repo contains no keys. Full flags, download sources and gotchas: `docs/推荐模型.md` (Chinese).
 
 > **Want max speed?** Disable the add-on brains (emotion / marrow-C / watchdog: `NANA_GW_EMO_ROUTES=0`, etc.) or offload them to a free online endpoint. By default they hit local port 8090, competing for inference slots and evicting the main brain's prefix cache. Both configs: `docs/推荐模型.md` → "追求速度：跳过所有附加模型". Default stays fully local.
 
@@ -80,10 +80,10 @@ You have consumer GPUs, want to run a sparsely-activated model (e.g. Qwen4-35B-A
 ## Core Mechanisms
 
 ### 1. Session-affinity dispatch
-- `session_fp` = hash of the first user message → session family, sticks to the original card across turns to reuse KV / expert cache.
-- `instance_fp` = hash of the full user-message sequence → distinguishes "different sessions with the same opening line", forcing them onto different cards for real parallelism.
+- `conv_fp` = **hash of the first assistant reply** → a stable session ID that needs no request header (DSH sends none). Subsequent turns stick to the original card to reuse KV / expert cache; the first turn's card is passed to turn 2 via a `session_fp` FIFO claim.
+- `instance_fp` = hash of the full user-message sequence → distinguishes "different sessions with the same opening line", forcing concurrent first turns onto different cards for real parallelism.
 - Backend health probing: dead backends are excluded from dispatch, auto-fallback to live ones.
-- **Vision-capability routing**: `gateway/hw_probe.py` detects GPU vendor cross-platform and tags each backend with `vision`. AMD Vulkan is auto-marked vision-less; image requests only go to `vision=true` backends (`CORE_AUTO_VISION=0` to disable, or set `"vision":true/false` explicitly in `CORE_BACKENDS`).
+- **Vision-capability routing**: `gateway/hw_probe.py` detects GPU vendor cross-platform and tags each backend with `vision`. AMD Vulkan is auto-marked vision-less; `CORE_VISION_OFF=1` forces all backends vision-off (cloud vision takeover), or set `"vision":true/false` explicitly in `CORE_BACKENDS`.
 
 ### 2. First-token gate (the multi-GPU core, rare in the wild)
 - The bottleneck isn't "which backend" — it's that **multiple llama-servers prefilling simultaneously fight over the same memory/PCIe bandwidth** (especially with MoE experts offloaded to CPU).

@@ -34,8 +34,8 @@
 
 | 部件 | 型号 | 显存 / 容量 | 后端 |
 |---|---|---|---|
-| 主卡 | NVIDIA RTX 2080 Super | 8G | CUDA（b13368） |
-| 副卡 | AMD RX 590 | 8G | Vulkan（b13368） |
+| 主卡 | NVIDIA RTX 2080 Super | 8G | CUDA（b13597） |
+| 副卡 | AMD RX 590 | 8G | Vulkan（b13597） |
 | 内存 | 系统内存 | 32G | 专家权重 offload / mmap |
 | 模型 | Qwen4-35B-A3B | 35B 总参 / 3B 激活 | MoE + MTP draft=2 |
 
@@ -44,7 +44,7 @@
 - 平均速度 **~60 tok/s**（热缓存命中时的稳态 decode；MTP draft=2 + 专家缓存全命中）
 - 两路会话分别落到两张卡，真并行，零 OOM、零超时
 - 首 token 后进入稳态 decode，带宽密集期被闸门串行化，互不抢道
-- **AMD 副卡自动砍多模态识图**：识别到 AMD Vulkan 即不加载 `--mmproj`（llama.cpp 禁 AMD host import，858MB 视觉投影会切碎连续块致长上下文 OOM），带图请求由网关自动路由到有视觉的 NVIDIA 卡
+- **两卡均不加载 `--mmproj`，视觉走云端**：llama.cpp 禁 AMD Vulkan host import，858MB 视觉投影会切碎连续块致长上下文 OOM；2026-12-24 起进一步把视觉整体移出本地卡，由网关侧免费云端视觉模型出文字描述注入 user 尾，两卡共省 ~1.7G 显存、image token 不再挤占 65K 上下文（`CORE_VISION_OFF=1` 强制全后端关视觉）
 
 > 完整的踩坑记录、显存账、源码级证据见 `docs/双卡并发-使用说明.md`。
 
@@ -60,7 +60,7 @@
 | 视觉看图 | Qwen3-VL-8B-Instruct-Q4_K_M | 4.7G + 1.1G | 多模态，配 mmproj |
 | 语音脑 / 快思考 | Qwen3-1.7B-Q8_0 | 1.8G | 极小极快，纯文本 |
 
-云端可选：情绪脑用智谱 GLM-4-Flash（免费），逻辑脑可切 DeepSeek 在线——本仓库不含任何 key。详细参数、下载源、踩坑见 `docs/推荐模型.md`。
+云端可选：情绪脑用智谱 GLM-4-Flash（免费）、视觉用 GLM-4V-Flash（免费），逻辑脑可切 DeepSeek 在线——本仓库不含任何 key。详细参数、下载源、踩坑见 `docs/推荐模型.md`。
 
 > **追求速度？** 把情绪脑/脑髓 C/监工脑这些附加模型**全关**（`NANA_GW_EMO_ROUTES=0` 等），或**卸载到免费在线源**——它们默认落在本地 8090，会抢推理槽、挤掉主脑的前缀缓存。两种配置见 `docs/推荐模型.md` 的"追求速度：跳过所有附加模型"。默认全本地不变。
 
@@ -80,10 +80,10 @@
 ## 核心机制
 
 ### 1. 会话亲和分发
-- `session_fp` = 首条 user 文本哈希 → 会话族，多轮贴回原卡，复用 KV / 专家缓存。
-- `instance_fp` = 全部 user 文本序列哈希 → 区分"同开场的不同会话"，强制分散到不同卡，实现真并行。
+- `conv_fp` = **首条 assistant 回复哈希** → 不依赖请求头的稳定会话 ID（DSH 不带会话头），同会话后续轮贴回原卡，复用 KV / 专家缓存；首轮分卡由 `session_fp` 的 FIFO 记录继承给第 2 轮。
+- `instance_fp` = 全部 user 文本序列哈希 → 区分"同开场的不同会话"，并发首轮强制分散到不同卡，实现真并行。
 - 后端探活：挂掉的后端不参与分发，自动降级到存活卡。
-- **视觉能力路由**：`gateway/hw_probe.py` 跨平台识别 GPU 厂商并标注后端 `vision` 能力；AMD Vulkan 自动关视觉，带图请求只走 `vision=true` 的后端（`CORE_AUTO_VISION=0` 可关，也可在 `CORE_BACKENDS` 里显式写 `"vision":true/false`）。
+- **视觉能力路由**：`gateway/hw_probe.py` 跨平台识别 GPU 厂商并标注后端 `vision` 能力；AMD Vulkan 自动关视觉，`CORE_VISION_OFF=1` 强制全后端关视觉（云端视觉接管），也可在 `CORE_BACKENDS` 里显式写 `"vision":true/false`。
 
 ### 2. 首 token 闸门（多卡调度核心，全网少见）
 - 瓶颈不在"选哪个后端"，而在**多个 llama-server 同时 prefill 会抢同一条内存/PCIe 带宽**（MoE 专家 offload 到 CPU 时尤其明显）。

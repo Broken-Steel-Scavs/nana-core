@@ -15,8 +15,10 @@ r"""多后端分发器 —— 会话亲和 + 首 token 闸门调度。
      独占带宽直到 SSE 首 token（= 密集期结束），再放行低优先级。
 
 分发键：
-  session_fp  = 首条 user 文本 md5[:12]      —— 会话族，多轮稳定，用于族亲和。
-  instance_fp = 全部 user 文本拼接 md5[:12]  —— 会话实例，区分"同开场的不同会话"。
+  conv_fp     = 首条 assistant 回复 md5[:12]  —— 会话 ID，不依赖请求头（DSH 不带会话头），
+                同会话第 2 轮起恒定，最高优先级亲和键。
+  session_fp  = 首条 user 文本 md5[:12]       —— 会话族，用于首轮分卡继承（FIFO 认领）。
+  instance_fp = 全部 user 文本拼接 md5[:12]   —— 会话实例，区分"同开场的不同会话"。
 
 纯 stdlib，import 无副作用。
 """
@@ -88,6 +90,25 @@ def instance_fingerprint(messages):
             return ""
         joined = "\x1e".join(parts)
         return hashlib.md5(joined[:4096].encode("utf-8", "ignore")).hexdigest()[:12]
+    except Exception:
+        return ""
+
+
+def conversation_fingerprint(messages):
+    """会话 ID 指纹：第一条 assistant 回复的 md5[:12]（带 c: 前缀防键空间冲突）。
+
+    很多客户端（如 DSH）不带会话 ID 请求头，但每条会话第 2 轮起都会回传完整历史，
+    其中包含上一轮该卡生成的 assistant 文本：不同会话（尤其落在不同卡上）首条
+    assistant 不同，而同一会话后续轮永远包含它 —— 这就是不依赖请求头的稳定会话 ID。
+    首轮尚无 assistant 时返回空串，由 _first_turn 继承表负责把首轮分卡传给第 2 轮。
+    """
+    try:
+        for m in messages or []:
+            if isinstance(m, dict) and m.get("role") == "assistant":
+                t = _user_text(m)
+                if t:
+                    return "c:" + hashlib.md5(t[:4096].encode("utf-8", "ignore")).hexdigest()[:12]
+        return ""
     except Exception:
         return ""
 
@@ -201,7 +222,9 @@ class Dispatcher:
         self.split_window = split_window
         self._lock = threading.Lock()
         self._affinity = {}          # fp  -> (name, ts)  会话族亲和
-        self._instance = {}          # ifp -> (name, ts)  会话实例亲和
+        self._instance = {}          # ifp -> (name, ts)  会话实例亲和（兼容旧路径）
+        self._conv = {}              # cfp -> (name, ts)  会话 ID 亲和（首条 assistant）
+        self._first_turn = {}        # fp  -> [(ts, name, claimed), ...] 首轮分卡继承
         self._recent = {}            # ifp -> (ts, name)  最近同内容请求（并发分散用）
         self._inflight = {n: 0 for n in self.names}
         self._probe_cache = {}       # name -> (alive, ts)
@@ -210,7 +233,8 @@ class Dispatcher:
             for n in self.names
         }
         self._stats = {"picked": {n: 0 for n in self.names}, "affinity_hit": 0,
-                       "instance_hit": 0, "new_session": 0, "fallback": 0,
+                       "instance_hit": 0, "conv_hit": 0, "conv_inherit": 0,
+                       "new_session": 0, "fallback": 0,
                        "split_same": 0, "vision_redirect": 0}
         # PCIe 带宽闸门：默认开，CORE_PREFILL_GATE=0 可关闭；高优先级后端由 CORE_PREFILL_HIGH 指定
         if gate_enabled is None:
@@ -261,11 +285,36 @@ class Dispatcher:
             pool = filtered
 
         chosen = None
+        cfp = conversation_fingerprint(messages)
         if prefer and prefer in self.by_name and (not vis or self.by_name[prefer].get("vision", True)):
             chosen = self.by_name[prefer]
         else:
-            # 0) 同实例并发强制分散：同 ifp 的上次请求仍在飞 -> 强制换卡，真并行
-            if ifp:
+            # 1) 会话 ID 精确亲和（最高优先级）：同会话后续轮贴回原卡，
+            #    宁可在原卡排队，也不换卡重算 15K KV + 重载热专家权重。
+            if chosen is None and cfp:
+                with self._lock:
+                    hit = self._conv.get(cfp)
+                if hit and now - hit[1] < self.affinity_ttl:
+                    bound = self.by_name.get(hit[0])
+                    if bound in pool:
+                        chosen = bound
+                        self._stats["conv_hit"] += 1
+            # 1b) 首轮分卡继承：第 2 轮首次出现 assistant 时，按首条 user 认领
+            #     该会话首轮落过的卡（按时间顺序 FIFO 认领，同开场多会话不串卡）。
+            if chosen is None and cfp and fp:
+                with self._lock:
+                    entries = self._first_turn.get(fp) or []
+                    for e in entries:
+                        if not e[2] and now - e[0] < 120.0 and e[1] in self.by_name:
+                            e[2] = True
+                            cand = self.by_name[e[1]]
+                            if cand in pool:
+                                chosen = cand
+                                self._stats["conv_inherit"] += 1
+                            break
+            # 2) 同内容并发强制分散（只管尚无 assistant 的并发首轮）：
+            #    两个不同新会话首条 user 相同，同 ifp 且上次仍在飞 -> 换卡真并行
+            if chosen is None and not cfp and ifp:
                 with self._lock:
                     prev = self._recent.get(ifp)
                 if (prev and now - prev[0] < self.split_window
@@ -275,7 +324,7 @@ class Dispatcher:
                         chosen = min(others, key=lambda b: (
                             self._inflight[b["name"]], self.names.index(b["name"])))
                         self._stats["split_same"] += 1
-            # 1) 会话实例精确亲和（同会话后续轮，贴回原卡保 KV）
+            # 3) 旧实例亲和（兼容不带 assistant 历史的客户端）
             if chosen is None and ifp:
                 with self._lock:
                     hit = self._instance.get(ifp)
@@ -284,10 +333,7 @@ class Dispatcher:
                     if bound in pool:
                         chosen = bound
                         self._stats["instance_hit"] += 1
-            # 2) 空闲优先
-            #    刻意不启用"族亲和"（只比首条 user）：多个新会话首条 user 相同时，
-            #    族亲和会把它们贴回同一后端撞车。同会话串行多轮靠空闲+稳定排序
-            #    天然贴回同一后端（上一轮 inflight 归零后本后端最空），无需族亲和。
+            # 4) 空闲优先
             if chosen is None:
                 chosen = min(pool, key=lambda b: (
                     self._inflight[b["name"]], self.names.index(b["name"])))
@@ -296,7 +342,14 @@ class Dispatcher:
                 else:
                     self._stats["fallback"] += 1
 
-        # 写亲和：实例 + 族都记，后续轮精确命中实例表
+        # 写亲和：会话 ID + 首轮继承 + 实例/族都记
+        if cfp:
+            self._touch(self._conv, cfp, chosen["name"])
+        else:
+            with self._lock:
+                ent = self._first_turn.setdefault(fp or "_nofp", [])
+                ent[:] = [e for e in ent if not e[2] and now - e[0] < 120.0][-7:]
+                ent.append([now, chosen["name"], False])
         if ifp:
             self._touch(self._instance, ifp, chosen["name"])
             with self._lock:
@@ -339,6 +392,9 @@ class Dispatcher:
                 "picked": dict(self._stats["picked"]),
                 "affinity_hit": self._stats["affinity_hit"],
                 "instance_hit": self._stats["instance_hit"],
+                "conv_hit": self._stats["conv_hit"],
+                "conv_inherit": self._stats["conv_inherit"],
+                "conv_bound": len(self._conv),
                 "new_session": self._stats["new_session"],
                 "fallback": self._stats["fallback"],
                 "split_same": self._stats["split_same"],
@@ -383,15 +439,42 @@ if __name__ == "__main__":
     assert x1 == x0, "同会话串行多轮应贴回原卡"
     print("  会话亲和 OK:", x0, "->", x1)
 
-    # ★ 同开场不同会话（多个新会话场景）：首条 user 相同 -> 分到不同后端
+    # ★ 会话 ID 亲和（不依赖请求头，首条 assistant 作稳定会话 ID）：
+    #   首轮无 assistant -> 空闲优先；第 2 轮带 assistant -> 继承首轮卡；
+    #   第 3 轮起 conv_hit 精确命中，即使另一张卡更空也不换卡。
+    d_c = Dispatcher(B)
+    t1 = [{"role": "user", "content": "会话ID亲和测试"}]
+    c0 = d_c.pick(t1)["name"]
+    d_c.exit_inflight(c0)
+    t2 = t1 + [{"role": "assistant", "content": "第一轮回复"},
+               {"role": "user", "content": "第二轮"}]
+    c1 = d_c.pick(t2)["name"]
+    d_c.exit_inflight(c1)
+    assert c1 == c0, "第 2 轮应继承首轮分卡"
+    assert d_c.stats()["conv_inherit"] >= 1
+    t3 = t2 + [{"role": "assistant", "content": "第二轮回复"},
+               {"role": "user", "content": "第三轮"}]
+    c2 = d_c.pick(t3)["name"]
+    d_c.exit_inflight(c2)
+    assert c2 == c0 and d_c.stats()["conv_hit"] >= 1, "第 3 轮应精确命中会话 ID"
+    print("  会话 ID 亲和 OK:", c0, "->", c1, "->", c2)
+
+    # ★ 同开场不同会话：首轮并发分到不同卡；第 2 轮各自带自己的 assistant 历史，
+    #   按 FIFO 认领自己的首轮卡，不串卡。
     d3 = Dispatcher(B)
     s0 = [{"role": "user", "content": "共同开场白"}]
-    s1 = [{"role": "user", "content": "共同开场白"}, {"role": "assistant", "content": "嗯"},
-          {"role": "user", "content": "会话二的不同问题"}]
     y0 = d3.pick(s0)["name"]
     d3.enter_inflight(y0)     # 会话一仍在飞
-    y1 = d3.pick(s1)["name"]
+    y1 = d3.pick(s0)["name"]  # 同开场并发 -> 强制分散
     assert y1 != y0, "同开场不同会话应分到不同卡（不能撞车）"
+    d3.exit_inflight(y0)
+    a2 = s0 + [{"role": "assistant", "content": "会话A的回复"},
+               {"role": "user", "content": "A的第二句"}]
+    b2 = s0 + [{"role": "assistant", "content": "会话B的回复"},
+               {"role": "user", "content": "B的第二句"}]
+    assert d3.pick(a2)["name"] == y0, "会话A应继承自己的首轮卡"
+    d3.exit_inflight(y0)
+    assert d3.pick(b2)["name"] == y1, "会话B应继承自己的首轮卡"
     print("  同开场不同会话分流 OK:", y0, "->", y1)
 
     # ★ 完全相同内容的并发请求：强制分散

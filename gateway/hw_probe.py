@@ -12,6 +12,11 @@ r"""GPU 厂商识别与多模态视觉能力判定（骨架层，纯 stdlib、�
   所以自动机制：识别到 AMD Vulkan → 砍掉多模态识图（启动时不加载 --mmproj），
   网关同时把带图请求路由到有视觉能力的后端（如 NVIDIA/CUDA 卡）。
 
+  2026-12-24 进一步演进：视觉统一交给网关侧的免费云端视觉模型
+  （如 glm-4v-flash，出文字描述后注入 user 尾），本地所有后端都不加载 mmproj，
+  省下 858MB 权重显存与 image token 上下文占用。设 CORE_VISION_OFF=1
+  即把全部后端标为 vision=false；不设则保留上面的 AMD 自动判定。
+
 本模块只提供判定与标注，不碰进程、不写文件、import 无副作用。
 """
 import glob
@@ -124,6 +129,11 @@ def annotate_backends(backends, gpus=None):
     """
     if os.environ.get("CORE_AUTO_VISION", "1") == "0":
         return backends
+    # 2026-12-24 云端视觉接管：全部本地后端关视觉（显式 vision 字段也一并覆盖）。
+    if os.environ.get("CORE_VISION_OFF", "0") == "1":
+        for b in backends:
+            b["vision"] = False
+        return backends
     gpus = detect_gpus() if gpus is None else gpus
     has_amd = any(g["vendor"] == "amd" for g in gpus)
     has_nvidia = any(g["vendor"] == "nvidia" for g in gpus)
@@ -165,4 +175,12 @@ if __name__ == "__main__":
     D = [{"name": "b0", "url": "http://127.0.0.1:8080/v1"}]
     annotate_backends(D, gpus=[{"name": "RX590", "vendor": "amd"}])
     assert D[0]["vision"] is False, D
+    E = [{"name": "b0", "url": "http://127.0.0.1:8080/v1", "vision": True},
+         {"name": "b1", "url": "http://127.0.0.1:8082/v1", "vision": True}]
+    os.environ["CORE_VISION_OFF"] = "1"
+    try:
+        annotate_backends(E, gpus=[])
+    finally:
+        os.environ.pop("CORE_VISION_OFF", None)
+    assert all(not b["vision"] for b in E), E
     print("HW-PROBE SELF-CHECK OK | detected:", detect_gpus())
